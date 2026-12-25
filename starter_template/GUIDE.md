@@ -1,4 +1,6 @@
-# Sample starter
+# Sample starter: the guide for authors
+
+Last updated: 2026-12-26
 
 This is a working authoring example for Starter recipes. Run `starter seed`
 in this folder to generate a silicon, or `starter seed --check` to validate
@@ -82,6 +84,7 @@ omitted so the source ingredients and generated files are easy to see.
 ```text
 workspace/
   research-assistant/
+    README.md                       explains this silicon, for people and agents
     silicon.yaml                    rendered with your ID, token, and timezone
     prompts/
       silicon.md                    rendered with your chosen focus
@@ -90,6 +93,7 @@ workspace/
     memories/                       empty, ready for notes
     .starterbase/                   original ingredients, retained for reruns
       starter.yaml
+      README.md.tmpl
       build.sh
       waveform-providers.sh
       silicon.yaml.tmpl
@@ -102,6 +106,7 @@ workspace/
       .state/                       created by Starter, not the author
         state.json                  source ID, exact revision, all answers
         generated/                  pure generated baseline, before local merges
+          README.md
           silicon.yaml
           prompts/
             silicon.md
@@ -116,10 +121,36 @@ config are absent. The source fragment in `.starterbase/optional/`
 remains available for later reconfiguration; there is no separate installed
 Waveform prompt file.
 
-The sample's walkthrough README and variable catalog are not installed. All
+This guide and the variable catalog are not installed. All
 source ingredients live under `.starterbase/`, and declared or script-generated outputs become runtime
 files. Starter retains the ingredients for reruns. Runtime DNA should use the explicit generated paths shown in `silicon.yaml`;
 `.starterbase/` contains authoring ingredients and private generation state.
+
+## A README in every starter
+
+Every starter explains itself, so a new person or agent can work with it at
+once. This sample creates `README.md` from
+[README.md.tmpl](.starterbase/README.md.tmpl). Copy it and describe your own
+starter. Keep this line right under the title:
+
+    Last updated: 2026-12-26
+
+Then write, in plain words and at most about one page:
+
+1. **What this is** and who uses it.
+2. **How it works,** from an event to an answer, and which files do the work.
+3. **How to run and test it:** the exact commands.
+4. **Settings and addresses:** what each does, never a secret value.
+5. **Where data is kept.**
+6. **Things that surprise people.**
+
+- Describe what the starter does today, and change the date with every change.
+- Never put a secret answer in it, such as `{{ var.silicon_token }}`.
+- If your starter also has its own code, such as a service or an app, give each
+  of those folders its own `README.md` like this one.
+- Do not keep another `README.md` at the top of your source. The recipe creates
+  that file, and two of them stop `starter seed` with a conflict. That is why
+  this guide is called `GUIDE.md`.
 
 ## Automatic updates
 
