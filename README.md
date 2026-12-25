@@ -32,15 +32,15 @@ starter logout
 
 Starter never receives a Silicon's STK. Browser and CLI sessions survive restarts until the Accounts refresh token expires, access is revoked, or the user logs out. Refreshing an access token preserves the account and the original session expiry. The backend encrypts credentials at rest; the CLI stores only its opaque Starter session in a private file below `SILICON_HOME` (or the user home) in `.starter`.
 
-Every action belongs to one Carbon or Silicon. Ownership is keyed by immutable Accounts UUID; handles such as `c:alice` and `si:tos` are display identifiers and can change. Names belong to a global namespace for each kind: `s.udd` is a starter, `g.creativity` a gene, `i.researcher` an ISI, and `f.docker` a function. Names use lowercase letters, numbers and hyphens, and are independent of the creator. Existing creator-prefixed starter IDs and `gene:`/`isi:`/`function:` IDs remain aliases, so saved checkouts and old links continue to work.
+Every action belongs to one Carbon or Silicon. Ownership is keyed by immutable Accounts UUID; handles such as `c:alice` and `si:tos` are display identifiers and can change. Names belong to a global namespace for each kind, written as `.silicon` files import them: `s:udd` is a starter, `g:creativity` a gene, `i:researcher` an ISI, and `f:docker` a function. Names use lowercase letters, numbers and hyphens, and are independent of the creator. The older `s.udd`/`g.creativity` forms, creator-prefixed starter IDs and `gene:`/`isi:`/`function:` IDs remain aliases, so saved checkouts and old links continue to work.
 
 ## Projects and blocks
 
 ```sh
 starter search classic
-starter download s.classic                   # downloaded project, hourly project updates
-starter download s.classic@2.1               # pinned release
-starter pull s.classic                       # editable checkout; requires sign-in
+starter download s:classic                   # downloaded project, hourly project updates
+starter download s:classic@2.1               # pinned release
+starter pull s:classic                       # editable checkout; requires sign-in
 starter pull                                 # update the current editable checkout
 starter push
 starter publish latest 2.1 --notes "Release notes"
@@ -48,14 +48,18 @@ starter publish history
 starter update on|off|now
 starter revert <commit>
 
-starter publish g.creativity --text "Explore several approaches."
-starter publish i.researcher researcher.zip
-starter publish f.greet greet.zip
-starter download g.creativity
-starter history g.creativity
+starter publish g:creativity creativity.md     # or --text "Explore several approaches."
+starter publish i:researcher researcher/       # a folder: isi.silicon and the files it uses
+starter publish i:researcher researcher.silicon  # or the one file, published as isi.silicon
+starter publish f:sentiment sentiment.py       # published as function.py; f:x folder/ and .zip work too
+starter download g:creativity
+starter download f:per-sender@3f2a91c          # a version, by the start of its hash
+starter history g:creativity
 ```
 
-Public content is readable anonymously. Private content and publishing require the owning account. Genes contain Markdown; ISIs and functions contain ZIP files with a root `isi.yaml` or `function.yaml`. Block versions are SHA-256 hashes. Public archives are stored through Briefcase using Silicon Accounts User verification proofs scoped to the requested operation. Its delegated API checks the represented account and confines Starter to its own application folder.
+Public content is readable anonymously. Private content and publishing require the owning account. Genes contain Markdown. An ISI is a ZIP with `isi.silicon` at its root, holding one or more `isi` blocks of any name; a function is a ZIP with `function.silicon` or `function.py`. Versions published earlier with `isi.yaml` or `function.yaml` still download. Block versions are SHA-256 hashes; a version can be named by its first 7 or more characters, as `.silicon` imports pin them. Public archives are stored through Briefcase using Silicon Accounts User verification proofs scoped to the requested operation. Its delegated API checks the represented account and confines Starter to its own application folder.
+
+**Apps.** An app publishes under its own name: `i:ring.cat`, `f:ring.forward`, `g:ring.phone-manners`, `s:ring.desk`. These are published from the app's Starter tab on [developers.teamofsilicons.com](https://developers.teamofsilicons.com), by anyone Silicon Apps lets publish that app; the CLI and this site refuse them. The developer site calls `/api/v1/developer/apps/{app}/items|blocks|starters` with `Authorization: Developer <token>`: Silicon Accounts' `/v1/userinfo` names the Carbon, and Silicon Apps' `GET /v1/apps/{app}` must give them `permissions.publish`. An app's items are public, kept only in Starter's store (not Briefcase), and listed only while people can use the app: Silicon Apps answers `GET /v1/apps/{app}` without a token with `published`, `public` and not deleted (checked every five minutes; `STARTER_APPS_URL` sets the Apps API).
 
 The website's main catalog includes all four kinds together, with filters for starters, genes, ISIs and functions.
 
@@ -63,10 +67,12 @@ The website's main catalog includes all four kinds together, with filters for st
 
 ## Templates
 
+A starter's main file is `.silicon`, named after it: `classic.silicon` for `s:classic` (a starter with one root `.silicon` file can name it anything). Starters made earlier with `silicon.yaml` keep working. `starter new public s:name` writes a `name.silicon` that answers DMs.
+
 A starter can include `.starterbase/starter.yaml` and ingredients. Pulling or downloading seeds its destination. Recipes support typed conditional questions, CEL and Bash defaults, Jinja templates, copied files, and ordered build commands.
 
 ```sh
-starter download s.example --dir my-project --defaults
+starter download s:example --dir my-project --defaults
 starter seed
 starter seed --set waveform=false
 starter seed --answers answers.json --defaults

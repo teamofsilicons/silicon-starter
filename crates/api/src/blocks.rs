@@ -1,7 +1,11 @@
 //! Immutable, content-addressed interpreter blocks stored alongside starter metadata.
 use super::*;
+use crate::auth::SessionTokens;
 use serde::{Deserialize, Serialize};
-use silicon_starter_core::blocks::{self as core, Block, BlockKind, BlockVersion};
+use silicon_starter_core::{
+    app_of,
+    blocks::{self as core, Block, BlockKind, BlockVersion},
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct StoredBlock {
@@ -19,12 +23,15 @@ pub struct StoredVersion {
 }
 #[derive(Deserialize, Serialize)]
 pub struct PublishBlock {
-    id: String,
+    pub(crate) id: String,
     name: Option<String>,
     description: Option<String>,
-    visibility: Option<Visibility>,
+    pub(crate) visibility: Option<Visibility>,
     text: Option<String>,
     archive_base64: Option<String>,
+    /// For one file sent as `text`: `function.py` makes a Python function.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
 }
 type ApiError = (StatusCode, Json<serde_json::Value>);
 fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
@@ -41,7 +48,7 @@ pub async fn list(
         .map(|session| session.account_uuid().to_owned())
         .unwrap_or_default();
     let term = q.q.unwrap_or_default().to_lowercase();
-    let mut items: Vec<_> = s
+    let items: Vec<_> = s
         .blocks
         .read()
         .await
@@ -63,6 +70,7 @@ pub async fn list(
         .filter(|entry| term.is_empty() || searchable(entry).to_lowercase().contains(&term))
         .map(|entry| entry.block.clone())
         .collect();
+    let mut items = developer::usable(&s, items, |block| &block.id).await;
     items.sort_by(|a, b| {
         b.updated_at
             .cmp(&a.updated_at)
@@ -128,6 +136,9 @@ async fn readable(s: &AppState, headers: &HeaderMap, id: &str) -> Result<StoredB
     {
         return Err(StatusCode::NOT_FOUND);
     }
+    if developer::hidden(s, &entry.block.id).await {
+        return Err(StatusCode::NOT_FOUND);
+    }
     Ok(entry)
 }
 pub async fn show(
@@ -173,11 +184,14 @@ async fn payload(
     } else {
         requested
     };
-    let stored = entry
+    // `.silicon` files pin a version by its first characters: `f:per-sender@3f2a91c`.
+    let mut found = entry
         .versions
         .iter()
-        .find(|v| v.version.version == version)
-        .ok_or(StatusCode::NOT_FOUND)?;
+        .filter(|v| version.len() >= 7 && v.version.version.starts_with(version));
+    let (Some(stored), None) = (found.next(), found.next()) else {
+        return Err(StatusCode::NOT_FOUND);
+    };
     let mut value =
         json!({"id":entry.block.id,"kind":entry.block.kind,"version":stored.version.version});
     if entry.block.kind == BlockKind::Gene {
@@ -224,10 +238,45 @@ pub async fn publish(
         .await
         .map_err(|status| error(status, "authentication required"))?;
     let action_key = feature_routes::key(&headers).map_err(|e| (e.status, Json(e.value())))?;
+    let id = core::canonical_id(&input.id).map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
+    if let Some(app) = app_of(&id) {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            format!(
+                "{id} belongs to the app {app}; publish it from https://developers.teamofsilicons.com"
+            ),
+        ));
+    }
+    store(&s, input, Publisher::Account(&session, action_key)).await
+}
+
+/// Who publishes: an account signed in to Starter, or a Carbon on the developer site publishing
+/// for the app its id names (the caller has checked they may).
+#[derive(Clone, Copy)]
+pub(crate) enum Publisher<'a> {
+    Account(&'a SessionTokens, &'a str),
+    Developer(&'a developer::Developer),
+}
+
+pub(crate) async fn store(
+    s: &AppState,
+    input: PublishBlock,
+    publisher: Publisher<'_>,
+) -> Result<(StatusCode, Json<Block>), ApiError> {
     let (kind, slug) = core::parse_id(&input.id).map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
     let id = core::canonical_id(&input.id).map_err(|e| error(StatusCode::BAD_REQUEST, e))?;
     let bytes = match (kind, &input.text, &input.archive_base64) {
         (BlockKind::Gene, Some(text), None) => text.as_bytes().to_vec(),
+        // One file is packaged as the folder would be: isi.silicon, function.silicon or function.py.
+        (BlockKind::Isi | BlockKind::Function, Some(text), None) => {
+            let file = match kind {
+                BlockKind::Isi => "isi.silicon",
+                _ if input.file.as_deref().is_some_and(|f| f.ends_with(".py")) => "function.py",
+                _ => "function.silicon",
+            };
+            core::zip_files(&[(file.to_owned(), (text.as_bytes().to_vec(), 0o644))].into())
+                .map_err(|e| error(StatusCode::BAD_REQUEST, e))?
+        }
         (BlockKind::Isi | BlockKind::Function, None, Some(encoded)) => {
             if encoded.len() > core::MAX_ARCHIVE_BYTES.div_ceil(3) * 4 {
                 return Err(error(
@@ -242,7 +291,7 @@ pub async fn publish(
         _ => {
             return Err(error(
                 StatusCode::BAD_REQUEST,
-                "submit text for genes or archive_base64 for ISIs and functions",
+                "submit text, or archive_base64 for an ISI or function ZIP",
             ));
         }
     };
@@ -251,14 +300,19 @@ pub async fn publish(
     let hash = core::content_hash(&bytes);
     // ponytail: serialize publication at the current 100/day target; shard by block if throughput grows.
     let _publication = s.block_publish_lock.lock().await;
-    briefcase::retain_block_action(&s, &session, action_key, &input)
-        .await
-        .map_err(|e| (e.status, Json(e.value())))?;
+    if let Publisher::Account(session, action_key) = publisher {
+        briefcase::retain_block_action(s, session, action_key, &input)
+            .await
+            .map_err(|e| (e.status, Json(e.value())))?;
+    }
     let previous = s.blocks.read().await.get(&id).cloned();
-    let owner = session.actor_id().to_owned();
-    if previous
-        .as_ref()
-        .is_some_and(|entry| require_owner(&session, &entry.block.owner_uuid).is_err())
+    let (owner, owner_uuid) = match publisher {
+        Publisher::Account(session, _) => (session.actor_id(), session.account_uuid()),
+        Publisher::Developer(developer) => (developer.id.as_str(), developer.uuid.as_str()),
+    };
+    // Anyone who may publish for an app may publish a new version of its items.
+    if let (Some(entry), Publisher::Account(session, _)) = (&previous, &publisher)
+        && require_owner(session, &entry.block.owner_uuid).is_err()
     {
         return Err(error(
             StatusCode::CONFLICT,
@@ -293,8 +347,8 @@ pub async fn publish(
                 .map(|e| e.block.description.clone())
                 .unwrap_or_default()
         }),
-        owner,
-        owner_uuid: session.account_uuid().into(),
+        owner: owner.into(),
+        owner_uuid: owner_uuid.into(),
         visibility: input.visibility.unwrap_or_else(|| {
             previous
                 .as_ref()
@@ -310,9 +364,16 @@ pub async fn publish(
         .map(|e| e.versions.clone())
         .unwrap_or_default();
     if !versions.iter().any(|v| v.version.version == hash) {
-        let briefcase_entry = briefcase::publish_block(&s, &session, &block, &bytes, action_key)
-            .await
-            .map_err(|e| (e.status, Json(e.value())))?;
+        // shortcut: an app's versions live only in Starter's store, as the developer sign-in
+        // cannot mint the Briefcase proof; mirror them once apps get a Briefcase drive.
+        let briefcase_entry = match publisher {
+            Publisher::Account(session, action_key) => {
+                briefcase::publish_block(s, session, &block, &bytes, action_key)
+                    .await
+                    .map_err(|e| (e.status, Json(e.value())))?
+            }
+            Publisher::Developer(_) => None,
+        };
         let embedding = if std::env::var_os("GEMINI_API_KEY").is_some() {
             semantic::embed(
                 &format!(
@@ -345,7 +406,7 @@ pub async fn publish(
             versions,
         },
     );
-    if let Err(message) = save_state_unlocked(&s).await {
+    if let Err(message) = save_state_unlocked(s).await {
         let mut blocks = s.blocks.write().await;
         if let Some(previous) = previous {
             blocks.insert(id, previous);

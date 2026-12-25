@@ -30,9 +30,19 @@ pub struct PublishOptions {
 }
 
 pub fn is_block(id: &str) -> bool {
-    ["g.", "i.", "f.", "gene:", "isi:", "function:"]
-        .iter()
-        .any(|prefix| id.starts_with(prefix))
+    [
+        "g:",
+        "i:",
+        "f:",
+        "g.",
+        "i.",
+        "f.",
+        "gene:",
+        "isi:",
+        "function:",
+    ]
+    .iter()
+    .any(|prefix| id.starts_with(prefix))
 }
 
 pub async fn publish(
@@ -84,11 +94,15 @@ pub async fn publish(
         println!("{response}");
         return Ok(());
     }
-    let bytes = match (file, &options.text) {
-        (Some(file), None) => fs::read(file)?,
-        (None, Some(text)) if kind == BlockKind::Gene => text.as_bytes().to_vec(),
-        _ => return Err("publish a block with one Markdown/ZIP file, or --text for a gene".into()),
-    };
+    let bytes =
+        match (file, &options.text) {
+            (Some(file), None) => package(kind, Path::new(file))?,
+            (None, Some(text)) if kind == BlockKind::Gene => text.as_bytes().to_vec(),
+            _ => return Err(
+                "publish a folder, or one .silicon, .py, .md or .zip file; --text publishes a gene"
+                    .into(),
+            ),
+        };
     blocks::validate_payload(id, &bytes)?;
     let mut body = json!({"id": blocks::canonical_id(id)?});
     if let Some(receipt) = &pending {
@@ -135,6 +149,69 @@ pub async fn publish(
     Ok(())
 }
 
+/// What gets uploaded: a gene's Markdown, a ZIP as it is, or a package zipped from a folder or
+/// from one `.silicon`/`.py` file, which becomes `isi.silicon`, `function.silicon` or `function.py`.
+fn package(kind: BlockKind, path: &Path) -> Result<Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    if path.is_dir() && kind != BlockKind::Gene {
+        add_folder(path, path, &mut files)?;
+    } else {
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        let root = match (kind, extension) {
+            (BlockKind::Isi, "silicon") => "isi.silicon",
+            (BlockKind::Function, "silicon") => "function.silicon",
+            (BlockKind::Function, "py") => "function.py",
+            _ => return Ok(fs::read(path)?),
+        };
+        files.insert(root.to_owned(), (fs::read(path)?, 0o644));
+    }
+    Ok(blocks::zip_files(&files)?)
+}
+
+fn add_folder(
+    root: &Path,
+    dir: &Path,
+    files: &mut std::collections::BTreeMap<String, (Vec<u8>, u32)>,
+) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| "file names must be UTF-8")?;
+        // Local state, caches and the interpreter's downloaded registry are not part of a package.
+        if name.starts_with('.') || name == "__pycache__" {
+            continue;
+        }
+        let path = entry.path();
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            add_folder(root, &path, files)?;
+        } else if kind.is_file() {
+            #[cfg(unix)]
+            let mode =
+                std::os::unix::fs::PermissionsExt::mode(&entry.metadata()?.permissions()) & 0o777;
+            #[cfg(not(unix))]
+            let mode = 0o644;
+            let relative = path
+                .strip_prefix(root)?
+                .to_str()
+                .ok_or("paths must be UTF-8")?;
+            files.insert(relative.replace('\\', "/"), (fs::read(&path)?, mode));
+        } else {
+            return Err(format!(
+                "{} is not a regular file; packages hold only files",
+                path.display()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 pub async fn history(api: &str, id: &str) -> Result<()> {
     blocks::parse_id(id)?;
     super::request(
@@ -152,9 +229,11 @@ pub async fn download(api: &str, spec: &str, destination: Option<&Path>) -> Resu
         .map_or((spec, "latest"), |(id, version)| (id, version));
     let (kind, name) = blocks::parse_id(id)?;
     if version != "latest"
-        && (version.len() != 64 || !version.bytes().all(|b| b.is_ascii_hexdigit()))
+        && (!(7..=64).contains(&version.len()) || !version.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err("block version must be latest or a full content hash".into());
+        return Err(
+            "block version must be latest or at least 7 characters of its content hash".into(),
+        );
     }
     let target = std::path::absolute(destination.unwrap_or_else(|| Path::new(name)))?;
     if target.exists() && (!target.is_dir() || fs::read_dir(&target)?.next().is_some()) {
@@ -188,7 +267,9 @@ pub async fn download(api: &str, spec: &str, destination: Option<&Path>) -> Resu
         )?
     };
     let hash = blocks::content_hash(&bytes);
-    if response["version"].as_str() != Some(&hash) || (version != "latest" && version != hash) {
+    if response["version"].as_str() != Some(&hash)
+        || (version != "latest" && !hash.starts_with(version))
+    {
         return Err("downloaded block does not match its content hash".into());
     }
     blocks::validate_payload(id, &bytes)?;
@@ -217,11 +298,55 @@ pub async fn download(api: &str, spec: &str, destination: Option<&Path>) -> Resu
 
 #[cfg(test)]
 mod tests {
-    use super::is_block;
+    use super::*;
+
+    #[test]
+    fn packages_folders_and_single_files() {
+        let dir = std::env::temp_dir().join(format!("starter-package-{}", local::unique()));
+        fs::create_dir_all(dir.join("researcher/prompts")).unwrap();
+        fs::create_dir_all(dir.join("researcher/.registry")).unwrap();
+        fs::write(
+            dir.join("researcher/isi.silicon"),
+            "isi researcher(topic):\n    model = fast\n",
+        )
+        .unwrap();
+        fs::write(dir.join("researcher/prompts/r.md"), "Research.").unwrap();
+        fs::write(dir.join("researcher/.DS_Store"), "").unwrap();
+        fs::write(dir.join("researcher/.registry/x"), "").unwrap();
+        let folder = package(BlockKind::Isi, &dir.join("researcher")).unwrap();
+        let names: Vec<_> = blocks::archive_files(&folder)
+            .unwrap()
+            .into_keys()
+            .collect();
+        assert_eq!(names, ["isi.silicon", "prompts/r.md"]);
+        assert_eq!(
+            folder,
+            package(BlockKind::Isi, &dir.join("researcher")).unwrap()
+        );
+        blocks::validate_payload("i:researcher", &folder).unwrap();
+
+        fs::write(dir.join("sentiment.py"), "def score(text):\n    return 0\n").unwrap();
+        let single = package(BlockKind::Function, &dir.join("sentiment.py")).unwrap();
+        assert!(
+            blocks::archive_files(&single)
+                .unwrap()
+                .contains_key("function.py")
+        );
+        blocks::validate_payload("f:sentiment", &single).unwrap();
+        fs::write(dir.join("gene.md"), "# Careful").unwrap();
+        assert_eq!(
+            package(BlockKind::Gene, &dir.join("gene.md")).unwrap(),
+            b"# Careful"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn routes_canonical_and_legacy_blocks_with_optional_version() {
         for id in [
+            "g:creativity",
+            "i:researcher@3f2a91c",
+            "f:docker",
             "g.creativity",
             "i.researcher@latest",
             "f.docker",
@@ -231,7 +356,7 @@ mod tests {
         ] {
             assert!(is_block(id), "{id}");
         }
-        for id in ["s.udd", "tos.classic", "latest"] {
+        for id in ["s:udd", "s.udd", "tos.classic", "latest"] {
             assert!(!is_block(id), "{id}");
         }
     }

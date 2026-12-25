@@ -196,7 +196,8 @@ async fn publish_with_feature(
     let folders = [
         "starters".to_owned(),
         feature.account_uuid.clone(),
-        row.starter.clone(),
+        // Folder names stay `s.name`: portable, and where releases before `s:name` live.
+        row.starter.replacen(':', ".", 1),
         row.version.version.clone(),
     ];
     drive_upload(
@@ -321,7 +322,11 @@ async fn publish_block_with_feature(
     let input_hash = input_hash_for(&block.id);
     let mut stored_key = digest(&encode(&("block-v2", &feature.context_id, &block.id, key))?);
     let mut candidates = Vec::new();
-    for identity in [block.id.clone(), format!("{legacy_kind}:{slug}")] {
+    for identity in [
+        block.id.clone(),
+        format!("{}.{slug}", kind.prefix()),
+        format!("{legacy_kind}:{slug}"),
+    ] {
         let candidate_key = digest(&encode(&("block-v2", &feature.context_id, &identity, key))?);
         let candidate_hash = input_hash_for(&identity);
         candidates.push((identity, candidate_key, candidate_hash));

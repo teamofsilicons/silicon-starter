@@ -34,15 +34,20 @@ pub struct RepositoryFile {
     pub reason: Option<&'static str>,
 }
 
-pub fn draft(yaml: String) -> RepositoryFiles {
+pub fn draft(id: &str, yaml: String) -> RepositoryFiles {
     let size = yaml.len() as u64;
+    let path = if yaml.lines().any(|line| line.starts_with("silicon:")) {
+        "silicon.yaml".into()
+    } else {
+        format!("{}.silicon", id.rsplit([':', '.']).next().unwrap_or(id))
+    };
     let large = yaml.len() > MAX_FILE_BYTES;
     RepositoryFiles {
         commit: None,
         draft: true,
         truncated: false,
         files: vec![RepositoryFile {
-            path: "silicon.yaml".into(),
+            path,
             size,
             kind: "file",
             content: (!large).then_some(yaml),

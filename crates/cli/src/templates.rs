@@ -123,7 +123,8 @@ pub fn seed(options: &SeedOptions, check: bool) -> Result<()> {
     };
     if !exists(&root) {
         if check {
-            local::validate_checkout(&root)?;
+            let id = local::load_binding(&root).ok().map(|binding| binding.id);
+            local::validate_checkout(&root, id.as_deref())?;
         }
         println!("No .starterbase recipe; existing starter files are ready to use.");
         return Ok(());
@@ -361,7 +362,7 @@ pub fn prepare_push(project: &Path, id: &str) -> Result<()> {
     )?;
     seed::preview(&stage.0)?;
     commit(&stage.0, "Build default Starter preview")?;
-    local::validate_checkout(&stage.0)?;
+    local::validate_checkout(&stage.0, Some(id))?;
     local::run_git(
         project,
         &[

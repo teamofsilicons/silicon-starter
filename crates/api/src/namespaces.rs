@@ -90,7 +90,7 @@ pub(crate) fn migrate(mut snapshot: Value) -> Result<Value, String> {
         let mut migrated = serde_json::Map::new();
         for (old, mut entry) in std::mem::take(entries) {
             let id = if field == "briefcase_entries" {
-                old.split_once(':')
+                old.rsplit_once(':')
                     .map(|(starter, commit)| {
                         format!(
                             "{}:{commit}",
@@ -134,19 +134,41 @@ mod tests {
             "briefcase_entries":{"alice.udd:commit":"receipt"}
         });
         let migrated = migrate(snapshot).unwrap();
-        assert_eq!(migrated["starters"]["s.udd"]["downloads"], 9);
-        assert_eq!(migrated["starters"]["s.udd"]["name"], "s.udd");
-        assert_eq!(migrated["starter_aliases"]["alice.udd"], "s.udd");
-        assert_eq!(migrated["blocks"]["g.docker"]["block"]["id"], "g.docker");
+        assert_eq!(migrated["starters"]["s:udd"]["downloads"], 9);
+        assert_eq!(migrated["starters"]["s:udd"]["name"], "s:udd");
+        assert_eq!(migrated["starter_aliases"]["alice.udd"], "s:udd");
+        assert_eq!(migrated["blocks"]["g:docker"]["block"]["id"], "g:docker");
         assert_eq!(
-            migrated["blocks"]["g.docker"]["versions"][0]["version"],
+            migrated["blocks"]["g:docker"]["versions"][0]["version"],
             "hash"
         );
-        assert_eq!(migrated["versions"]["s.udd"][0]["version"], "1.0");
-        assert_eq!(migrated["discussions"]["s.udd"][0]["starter_id"], "s.udd");
-        assert_eq!(migrated["bundles"]["s.udd"], "archive");
-        assert_eq!(migrated["bundle_commits"]["s.udd"], "commit");
-        assert_eq!(migrated["briefcase_entries"]["s.udd:commit"], "receipt");
+        assert_eq!(migrated["versions"]["s:udd"][0]["version"], "1.0");
+        assert_eq!(migrated["discussions"]["s:udd"][0]["starter_id"], "s:udd");
+        assert_eq!(migrated["bundles"]["s:udd"], "archive");
+        assert_eq!(migrated["bundle_commits"]["s:udd"], "commit");
+        assert_eq!(migrated["briefcase_entries"]["s:udd:commit"], "receipt");
+        assert_eq!(migrate(migrated.clone()).unwrap(), migrated);
+    }
+
+    #[test]
+    fn dotted_catalog_moves_to_silicon_ids() {
+        // The catalog as it was before `.silicon`: `s.name` and `g.name`, older IDs as aliases.
+        let snapshot = json!({
+            "starters": {"s.udd": {"id":"s.udd", "name":"s.udd"}},
+            "starter_aliases": {"alice.udd":"s.udd"},
+            "blocks": {"i.scout": {"block":{"id":"i.scout", "name":"Scout", "kind":"isi"}}},
+            "versions":{"s.udd":[{"version":"1.0"}]},
+            "briefcase_entries":{"s.udd:commit":"receipt"}
+        });
+        let migrated = migrate(snapshot).unwrap();
+        assert_eq!(migrated["starters"]["s:udd"]["id"], "s:udd");
+        assert_eq!(
+            migrated["starter_aliases"],
+            json!({"alice.udd":"s:udd", "s.udd":"s:udd"})
+        );
+        assert_eq!(migrated["blocks"]["i:scout"]["block"]["name"], "Scout");
+        assert_eq!(migrated["versions"]["s:udd"][0]["version"], "1.0");
+        assert_eq!(migrated["briefcase_entries"]["s:udd:commit"], "receipt");
         assert_eq!(migrate(migrated.clone()).unwrap(), migrated);
     }
 
@@ -182,7 +204,7 @@ mod tests {
             stars: 3,
             updated_at: now,
             tags: vec![],
-            yaml: silicon_starter_core::SEED_YAML.into(),
+            yaml: silicon_starter_core::seed_silicon("udd"),
         };
         let commit = "a".repeat(40);
         restore_state(&state, json!({
@@ -192,7 +214,7 @@ mod tests {
             "bundle_commits":{old:commit},
             "discussions":{old:[{"id":"discussion","starter_id":old,"parent_id":null,"author":"c:alice","body":"hello","created_at":now}]}
         })).await.unwrap();
-        for id in [old, "s.udd"] {
+        for id in [old, "s.udd", "s:udd"] {
             assert_eq!(
                 archive(
                     State(state.clone()),
@@ -204,10 +226,10 @@ mod tests {
                 .unwrap_err(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(state.starters.read().await["s.udd"].downloads, 7);
+            assert_eq!(state.starters.read().await["s:udd"].downloads, 7);
         }
-        let bundle = state.bundles.write().await.remove("s.udd").unwrap();
-        for id in [old, "s.udd"] {
+        let bundle = state.bundles.write().await.remove("s:udd").unwrap();
+        for id in [old, "s.udd", "s:udd"] {
             assert_eq!(
                 archive(
                     State(state.clone()),
@@ -219,14 +241,14 @@ mod tests {
                 .unwrap_err(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(state.starters.read().await["s.udd"].downloads, 7);
+            assert_eq!(state.starters.read().await["s:udd"].downloads, 7);
         }
-        state.bundles.write().await.insert("s.udd".into(), bundle);
-        for id in [old, "s.udd"] {
+        state.bundles.write().await.insert("s:udd".into(), bundle);
+        for id in [old, "s.udd", "s:udd"] {
             let Json(starter) = show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                 .await
                 .unwrap();
-            assert_eq!(starter.id, "s.udd");
+            assert_eq!(starter.id, "s:udd");
             assert_eq!(starter.stars, 3);
             let Json(history) = versions(State(state.clone()), HeaderMap::new(), Path(id.into()))
                 .await
@@ -234,7 +256,7 @@ mod tests {
             assert_eq!(history[0].notes, "release");
             let Json(threads) =
                 discussions(State(state.clone()), HeaderMap::new(), Path(id.into())).await;
-            assert_eq!(threads[0].starter_id, "s.udd");
+            assert_eq!(threads[0].starter_id, "s:udd");
             let Json(download) = archive(
                 State(state.clone()),
                 HeaderMap::new(),
@@ -243,18 +265,18 @@ mod tests {
             )
             .await
             .unwrap();
-            assert_eq!(download["id"], "s.udd");
+            assert_eq!(download["id"], "s:udd");
             assert_eq!(download["bundle_base64"], BASE64.encode(b"original bundle"));
         }
-        assert_eq!(state.starters.read().await["s.udd"].downloads, 9);
+        assert_eq!(state.starters.read().await["s:udd"].downloads, 10);
         state
             .starters
             .write()
             .await
-            .get_mut("s.udd")
+            .get_mut("s:udd")
             .unwrap()
             .visibility = Visibility::Private;
-        for id in [old, "s.udd"] {
+        for id in [old, "s.udd", "s:udd"] {
             assert_eq!(
                 show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                     .await
@@ -276,7 +298,7 @@ mod tests {
                 discussions(State(state.clone()), HeaderMap::new(), Path(id.into())).await;
             assert!(threads.is_empty());
         }
-        assert_eq!(state.starters.read().await["s.udd"].downloads, 9);
+        assert_eq!(state.starters.read().await["s:udd"].downloads, 10);
     }
 
     #[tokio::test]
@@ -290,32 +312,32 @@ mod tests {
             "block":{"id":"gene:docker","kind":"gene","name":"Docker","description":"fixture","owner":"c:alice","owner_uuid":Uuid::new_v4(),"visibility":"public","version":version,"downloads":4,"updated_at":now},
             "versions":[{"version":version,"published_at":now,"content_base64":BASE64.encode(text),"search_text":text,"embedding":null,"briefcase_entry":null}]
         }}})).await.unwrap();
-        for id in ["gene:docker", "g.docker"] {
+        for id in ["gene:docker", "g.docker", "g:docker"] {
             let Json(block) = blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                 .await
                 .unwrap();
-            assert_eq!(block.id, "g.docker");
+            assert_eq!(block.id, "g:docker");
             let Json(download) = blocks::download(
                 State(state.clone()),
                 HeaderMap::new(),
-                Path(format!("{id}@{version}")),
+                Path(format!("{id}@{}", &version[..7])), // pinned as .silicon imports pin
                 Query(HashMap::new()),
             )
             .await
             .unwrap();
-            assert_eq!(download["id"], "g.docker");
+            assert_eq!(download["id"], "g:docker");
             assert_eq!(download["text"], text);
         }
-        assert_eq!(state.blocks.read().await["g.docker"].block.downloads, 6);
+        assert_eq!(state.blocks.read().await["g:docker"].block.downloads, 7);
         state
             .blocks
             .write()
             .await
-            .get_mut("g.docker")
+            .get_mut("g:docker")
             .unwrap()
             .block
             .visibility = Visibility::Private;
-        for id in ["gene:docker", "g.docker"] {
+        for id in ["gene:docker", "g.docker", "g:docker"] {
             assert_eq!(
                 blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                     .await

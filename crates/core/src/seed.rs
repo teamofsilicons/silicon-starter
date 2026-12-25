@@ -140,17 +140,18 @@ fn apply_inner(
             }
         }
     }
+    let starter_id = crate::canonical_starter_id(source_id).ok();
     let baseline = if fresh_install {
         None
     } else if old_state.is_some() {
         let path = project.join(".starterbase/.state/generated");
-        if !path.join("silicon.yaml").is_file() {
+        if crate::main_file(&path, starter_id.as_deref()).is_err() {
             return Err(
                 "missing generated baseline; restore .starterbase/.state before updating".into(),
             );
         }
         Some(path)
-    } else if project.join("silicon.yaml").exists() {
+    } else if crate::main_file(&project, starter_id.as_deref()).is_ok() {
         // A fresh clone has the published default preview, but no private state.
         // Recover only if that preview still matches; never guess lost answers.
         let source = project.join(".starterbase");

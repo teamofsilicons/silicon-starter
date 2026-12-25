@@ -3,7 +3,7 @@
 This is a working authoring example for Starter recipes. Run `starter seed`
 in this folder to generate a silicon, or `starter seed --check` to validate
 its ingredients without executing commands.
-It borrows the Waveform choice from `s.classic`, but uses one ISI and a small
+It borrows the Waveform choice from `s:classic`, but uses one ISI and a small
 event route to keep the example readable.
 
 Recipe expressions follow Stemcell's [reference YAML](https://github.com/teamofsilicons/silicon-stemcell/blob/main/stemcell/silicon/silicon.yaml)
@@ -11,6 +11,9 @@ and [rendering notes](https://github.com/teamofsilicons/silicon-stemcell/blob/ma
 `!` for Bash, `{...}` for CEL, and `!>>` for fallbacks. File templates use
 [Jinja-style syntax](https://jinja.palletsprojects.com/en/stable/templates/):
 `{{ ... }}`, `{% if ... %}`, and `{% include ... %}`. Starter implements this format and its update lifecycle.
+
+This example still renders a `silicon.yaml`, which Starter accepts from starters made before
+the `.silicon` language. A recipe can render the starter's main `.silicon` file instead.
 
 Start with [.starterbase/starter.yaml](.starterbase/starter.yaml). YAML defines
 standard questions and templates; [build.sh](.starterbase/build.sh) gives the
@@ -21,7 +24,7 @@ starter needs. Automatic updates run without questions or terminal input.
 
 ## Before: running from workspace/
 
-Assume this sample has been published as `s.classic-sample`. Your terminal's
+Assume this sample has been published as `s:classic-sample`. Your terminal's
 current directory is an empty `workspace/` folder:
 
 ```text
@@ -33,9 +36,9 @@ workspace/                            current working directory; empty
 An interactive developer pull looks like this:
 
 ```text
-workspace $ starter pull s.classic-sample
+workspace $ starter pull s:classic-sample
 
-Pulling s.classic-sample...
+Pulling s:classic-sample...
 
 Folder name: research-assistant
 What is this silicon's ID (si:handle)? [empty] si:research
@@ -65,7 +68,7 @@ without them, but those defaults do not create an identity or working login.
 Creators can supply command defaults to resolve those values in their setup.
 Use the complete Silicon Accounts ID (`si:research`).
 Application IDs are bare (`dm`, `briefcase`, `waveform`). Starter catalog IDs
-such as `s.classic-sample` use a global `s.` namespace, independent of the creator.
+such as `s:classic-sample` use a global `s:` namespace, independent of the creator.
 Existing creator-prefixed IDs remain aliases for saved checkouts and old links.
 
 The folder question belongs to Starter and appears for every new instance

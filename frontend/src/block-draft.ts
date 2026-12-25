@@ -2,7 +2,7 @@
 export type BlockDraft = { body: Record<string, unknown>; key: string };
 export function blockDraftKey(api: string, context: string, id?: string) {
   // Keep old edit retries reachable after a link adopts its canonical name.
-  const savedId = id?.replace(/^g\./, 'gene:').replace(/^i\./, 'isi:').replace(/^f\./, 'function:');
+  const savedId = id?.replace(/^g[.:]/, 'gene:').replace(/^i[.:]/, 'isi:').replace(/^f[.:]/, 'function:');
   return JSON.stringify([api, context, savedId || 'new']);
 }
 export async function blockDraftStore(key: string, action: 'read' | 'write' | 'remove', draft?: BlockDraft): Promise<BlockDraft | undefined> {

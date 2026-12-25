@@ -10,8 +10,8 @@ use chrono::Utc;
 use serde::Deserialize;
 use serde_json::json;
 use silicon_starter_core::{
-    CreateDiscussion, CreateStarter, Discussion, Starter, Version, Visibility, release_version,
-    valid_id, validate_silicon_yaml,
+    CreateDiscussion, CreateStarter, Discussion, Starter, Version, Visibility, app_of,
+    new_starter_id, release_version, validate_main,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -27,6 +27,7 @@ use auth_routes::*;
 mod authority;
 mod blocks;
 mod briefcase;
+mod developer;
 mod durable;
 mod feature_routes;
 mod files;
@@ -54,6 +55,7 @@ pub struct AppState {
     pub briefcase_entries: Arc<RwLock<HashMap<String, Uuid>>>,
     pub(crate) feature_store: Arc<tokio::sync::OnceCell<durable::FeatureStore>>,
     pub(crate) publication_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) platform: Arc<developer::Platform>,
 }
 #[derive(Deserialize)]
 struct ListQuery {
@@ -97,6 +99,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/search", get(search))
         .route("/api/v1/blocks", get(blocks::list).post(blocks::publish))
         .route("/api/v1/blocks/{id}", get(blocks::show))
+        .route("/api/v1/developer/apps/{app}/items", get(developer::items))
+        .route(
+            "/api/v1/developer/apps/{app}/blocks",
+            post(developer::publish_block),
+        )
+        .route(
+            "/api/v1/developer/apps/{app}/starters",
+            post(developer::create_starter),
+        )
         .route("/api/v1/blocks/{id}/versions", get(blocks::versions))
         .route("/api/v1/blocks/{id}/content", get(blocks::content))
         .route("/api/v1/blocks/{id}/download", get(blocks::download))
@@ -225,30 +236,30 @@ async fn list(
         .await
         .map(|session| session.account_uuid().to_owned())
         .unwrap_or_default();
-    Json(
-        s.starters
-            .read()
-            .await
-            .values()
-            .filter(|x| {
-                matches!(x.visibility, Visibility::Public)
-                    || !x.owner_uuid.is_empty() && account == x.owner_uuid
-            })
-            .filter(|x| q.owner.as_ref().is_none_or(|o| &x.owner == o))
-            .filter(|x| {
-                q.visibility.as_ref().is_none_or(|v| {
-                    std::mem::discriminant(&x.visibility) == std::mem::discriminant(v)
-                })
-            })
-            .filter(|x| {
-                term.is_empty()
-                    || format!("{} {} {} {}", x.id, x.name, x.description, x.tags.join(" "))
-                        .to_lowercase()
-                        .contains(&term)
-            })
-            .cloned()
-            .collect(),
-    )
+    let items = s
+        .starters
+        .read()
+        .await
+        .values()
+        .filter(|x| {
+            matches!(x.visibility, Visibility::Public)
+                || !x.owner_uuid.is_empty() && account == x.owner_uuid
+        })
+        .filter(|x| q.owner.as_ref().is_none_or(|o| &x.owner == o))
+        .filter(|x| {
+            q.visibility
+                .as_ref()
+                .is_none_or(|v| std::mem::discriminant(&x.visibility) == std::mem::discriminant(v))
+        })
+        .filter(|x| {
+            term.is_empty()
+                || format!("{} {} {} {}", x.id, x.name, x.description, x.tags.join(" "))
+                    .to_lowercase()
+                    .contains(&term)
+        })
+        .cloned()
+        .collect();
+    Json(developer::usable(&s, items, |x: &Starter| &x.id).await)
 }
 async fn search(
     State(s): State<AppState>,
@@ -336,6 +347,9 @@ async fn show(
     {
         return Err(StatusCode::NOT_FOUND);
     }
+    if developer::hidden(&s, &x.id).await {
+        return Err(StatusCode::NOT_FOUND);
+    }
     Ok(Json(x))
 }
 async fn versions(
@@ -362,24 +376,35 @@ async fn create(
     let session = authenticated_session(&s, &headers)
         .await
         .map_err(|status| (status, Json(json!({"error":"authentication required"}))))?;
-    let owner = session.actor_id().to_owned();
-    if !input.id.starts_with("s.") || !valid_id(&input.id) {
+    let id = new_starter_id(&input.id)
+        .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error":e}))))?;
+    if let Some(app) = app_of(&id) {
         return Err((
-            StatusCode::BAD_REQUEST,
+            StatusCode::FORBIDDEN,
             Json(
-                json!({"error":"starter id must be s.<name>, using lowercase letters, digits or hyphens"}),
+                json!({"error":format!("{id} belongs to the app {app}; publish it from https://developers.teamofsilicons.com")}),
             ),
         ));
     }
-    if let Err(e) = validate_silicon_yaml(&input.yaml) {
+    insert_starter(&s, id, input, session.actor_id(), session.account_uuid()).await
+}
+/// Saves a new starter whose id the caller checked.
+pub(crate) async fn insert_starter(
+    s: &AppState,
+    id: String,
+    input: CreateStarter,
+    owner: &str,
+    owner_uuid: &str,
+) -> Result<(StatusCode, Json<Starter>), (StatusCode, Json<serde_json::Value>)> {
+    if let Err(e) = validate_main(&input.yaml) {
         return Err((StatusCode::BAD_REQUEST, Json(json!({"error":e}))));
     }
     let x = Starter {
-        id: input.id.clone(),
+        id: id.clone(),
         name: input.name,
         description: input.description,
-        owner,
-        owner_uuid: session.account_uuid().into(),
+        owner: owner.into(),
+        owner_uuid: owner_uuid.into(),
         visibility: input.visibility,
         version: "0.1".into(),
         downloads: 0,
@@ -390,15 +415,15 @@ async fn create(
     };
     {
         let mut starters = s.starters.write().await;
-        if starters.contains_key(&input.id) {
+        if starters.contains_key(&id) {
             return Err((
                 StatusCode::CONFLICT,
                 Json(json!({"error":"this starter name is already taken"})),
             ));
         }
-        starters.insert(input.id, x.clone());
+        starters.insert(id, x.clone());
     }
-    persist_state(&s).await;
+    persist_state(s).await;
     Ok((StatusCode::CREATED, Json(x)))
 }
 async fn star(
@@ -428,7 +453,7 @@ async fn fork(
     let id = src.id.clone();
     let mut m = s.starters.write().await;
     let fork = Starter {
-        id: format!("s.fork-{}", Uuid::new_v4().simple()),
+        id: format!("s:fork-{}", Uuid::new_v4().simple()),
         name: format!("{} (fork)", src.name),
         owner,
         owner_uuid: session.account_uuid().into(),
@@ -527,7 +552,7 @@ async fn files(
     let id = starter.id;
     let bundle = s.bundles.read().await.get(&id).cloned();
     let Some(bundle) = bundle else {
-        return Ok(Json(files::draft(starter.yaml)));
+        return Ok(Json(files::draft(&id, starter.yaml)));
     };
     let commit = s
         .bundle_commits
@@ -584,7 +609,7 @@ async fn push(
             Json(json!({"error":"downloaded starters are not pushable; use starter pull"})),
         ));
     }
-    if let Err(e) = validate_silicon_yaml(&input.yaml) {
+    if let Err(e) = validate_main(&input.yaml) {
         return Err((StatusCode::BAD_REQUEST, Json(json!({"error":e}))));
     }
     let bundle = BASE64.decode(input.bundle_base64.as_bytes()).map_err(|e| {
@@ -755,12 +780,12 @@ fn session_id(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn resolve_starter_id(s: &AppState, id: &str) -> String {
-    s.starter_aliases
-        .read()
-        .await
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| id.into())
+    if let Some(target) = s.starter_aliases.read().await.get(id) {
+        return target.clone();
+    }
+    // `s.name` was canonical before `s:name`; creator-qualified IDs resolve only through aliases.
+    id.strip_prefix("s.")
+        .map_or_else(|| id.into(), |name| format!("s:{name}"))
 }
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers

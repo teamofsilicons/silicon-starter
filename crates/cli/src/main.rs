@@ -3,9 +3,9 @@ use clap::{Parser, Subcommand};
 use reqwest::Method;
 use serde_json::{Value, json};
 use silicon_starter_core::{
-    SEED_YAML, canonical_starter_id,
+    canonical_starter_id,
     local::{self, Binding, Mode},
-    validate_silicon_yaml,
+    main_file, new_starter_id, seed_silicon,
 };
 use std::{
     fs,
@@ -77,7 +77,7 @@ enum Command {
     Init,
     New {
         visibility: String,
-        /// A globally unique starter ID, such as s.udd.
+        /// A globally unique starter ID, such as s:udd.
         id: String,
     },
     Commit {
@@ -112,9 +112,9 @@ enum Command {
         check: bool,
     },
     Publish {
-        /// latest/commit for starters, history, or a g./i./f. ID.
+        /// latest/commit for starters, history, or a g:/i:/f: ID.
         selector: Option<String>,
-        /// Starter release Y.X, block Markdown/ZIP file, or block ID after history.
+        /// Starter release Y.X; a block's folder or .silicon/.py/.md/.zip file; or a block ID after history.
         version: Option<String>,
         #[arg(long)]
         notes: Option<String>,
@@ -439,11 +439,12 @@ async fn new_starter(api: &str, v: &str, id: &str) -> Result<(), Box<dyn std::er
     if !matches!(v, "public" | "private") {
         return Err("visibility must be public or private".into());
     }
-    if !id.starts_with("s.") || !silicon_starter_core::valid_id(id) {
-        return Err(
-            "starter id must be s.name; the globally unique name uses lowercase letters, numbers and hyphens"
-                .into(),
-        );
+    let id = &new_starter_id(id)?;
+    if let Some(app) = silicon_starter_core::app_of(id) {
+        return Err(format!(
+            "{id} belongs to the app {app}; publish it from https://developers.teamofsilicons.com"
+        )
+        .into());
     }
     if local::is_repo(".") && local::load_binding(".").is_err() {
         let occupied = fs::read_dir(".")?.any(|entry| {
@@ -461,15 +462,15 @@ async fn new_starter(api: &str, v: &str, id: &str) -> Result<(), Box<dyn std::er
     if !local::is_repo(".") {
         init()?
     }
-    if !Path::new("silicon.yaml").exists() {
-        fs::write("silicon.yaml", SEED_YAML)?
+    if main_file(Path::new("."), Some(id)).is_err() {
+        fs::write(format!("{}.silicon", &id[2..]), seed_silicon(&id[2..]))?
     }
-    validate_silicon_yaml(&fs::read_to_string("silicon.yaml")?).map_err(|e| e.to_string())?;
+    let main = local::validate_checkout(".", Some(id))?;
     let value = authed_request_value(
         api,
         "/api/v1/starters",
         Method::POST,
-        Some(json!({"id":id,"name":id,"description":"","visibility":v,"yaml":SEED_YAML})),
+        Some(json!({"id":id,"name":id,"description":"","visibility":v,"yaml":main})),
     )
     .await?;
     let binding = Binding {
@@ -517,7 +518,7 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     }
     local::ensure_publishable_history(&root)?;
     templates::prepare_push(&root, &b.id)?;
-    let yaml = local::validate_checkout(&root)?;
+    let yaml = local::validate_checkout(&root, Some(&b.id))?;
     let (path, commit) = local::bundle(&root)?;
     let body = json!({"commit":commit,"bundle_base64":B64.encode(fs::read(&path)?),"yaml":yaml,"message":"local main"});
     let result = context
@@ -1264,12 +1265,14 @@ mod tests {
 
     #[test]
     fn accepts_canonical_starter_for_legacy_request() {
-        assert_eq!(
-            response_starter_id(&json!({"id":"s.classic"}), "tos.classic").unwrap(),
-            "s.classic"
-        );
-        assert!(response_starter_id(&json!({"id":"s.other"}), "tos.classic").is_err());
-        assert!(response_starter_id(&json!({}), "s.classic").is_err());
-        assert!(response_starter_id(&json!({"id":"../classic"}), "s.classic").is_err());
+        for (response, requested) in [("s:classic", "tos.classic"), ("s.classic", "s:classic")] {
+            assert_eq!(
+                response_starter_id(&json!({"id":response}), requested).unwrap(),
+                "s:classic"
+            );
+        }
+        assert!(response_starter_id(&json!({"id":"s:other"}), "tos.classic").is_err());
+        assert!(response_starter_id(&json!({}), "s:classic").is_err());
+        assert!(response_starter_id(&json!({"id":"../classic"}), "s:classic").is_err());
     }
 }

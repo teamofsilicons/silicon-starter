@@ -1,6 +1,6 @@
 //! Small, stateful helpers used by the CLI. The public core types stay stateless;
 //! this module only shells out to the user's installed git.
-use crate::validate_silicon_yaml;
+use crate::{main_file, validate_main};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -169,15 +169,18 @@ pub fn ensure_main(dir: impl AsRef<Path>) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn validate_checkout(dir: impl AsRef<Path>) -> Result<String, String> {
-    let p = dir.as_ref().join("silicon.yaml");
-    let meta = fs::symlink_metadata(&p)
-        .map_err(|_| format!("missing base-dir silicon.yaml at {}", p.display()))?;
+/// Read and check the checkout's main file (see `main_file`).
+pub fn validate_checkout(dir: impl AsRef<Path>, id: Option<&str>) -> Result<String, String> {
+    let p = main_file(dir.as_ref(), id)?;
+    let meta = fs::symlink_metadata(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
     if !meta.file_type().is_file() {
-        return Err("silicon.yaml must be a regular file in the starter base directory".into());
+        return Err(format!(
+            "{} must be a regular file in the starter base directory",
+            p.display()
+        ));
     }
-    let text = fs::read_to_string(&p).map_err(|e| format!("cannot read silicon.yaml: {e}"))?;
-    validate_silicon_yaml(&text)?;
+    let text = fs::read_to_string(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
+    validate_main(&text)?;
     Ok(text)
 }
 pub fn head(dir: impl AsRef<Path>) -> Result<String, String> {

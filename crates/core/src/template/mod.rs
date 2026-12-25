@@ -537,8 +537,21 @@ pub fn validate_output(output: &Path) -> Result<()> {
 /// Check a merged generated candidate while allowing references to user-owned project files.
 pub fn validate_merged_output(output: &Path, project: &Path, removed: &[String]) -> Result<()> {
     walk(output, output, true)?;
-    let text = fs::read_to_string(output.join("silicon.yaml"))
-        .map_err(|e| format!("build must produce silicon.yaml: {e}"))?;
+    let Ok(text) = fs::read_to_string(output.join("silicon.yaml")) else {
+        // Which root .silicon is the main file depends on the starter's name, unknown here.
+        let silicon = fs::read_dir(output)
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|ext| ext == "silicon"))
+            .any(|path| {
+                fs::read_to_string(path).is_ok_and(|text| crate::validate_main(&text).is_ok())
+            });
+        return if silicon {
+            Ok(())
+        } else {
+            Err("build must produce the starter's main .silicon file, with at least one isi".into())
+        };
+    };
     let yaml = parse_yaml(&text)?;
     let normalized = serde_yaml::to_string(&yaml).map_err(|e| e.to_string())?;
     crate::validate_silicon_yaml(&normalized)?;

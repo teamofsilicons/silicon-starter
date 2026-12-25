@@ -1,6 +1,6 @@
 //! Versioned interpreter blocks. Archives are inspected in memory, never executed.
 
-use crate::{Visibility, valid_slug};
+use crate::Visibility;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -53,29 +53,47 @@ pub struct BlockVersion {
     pub published_at: DateTime<Utc>,
 }
 
+/// `g:name`, `i:name` and `f:name`, as `.silicon` files write them. The older `g.name` and
+/// `gene:name` forms stay aliases so saved links and checkouts keep working.
 pub fn parse_id(id: &str) -> Result<(BlockKind, &str), String> {
-    let (kind, name) = id
-        .split_once('.')
-        .or_else(|| id.split_once(':'))
-        .ok_or("block id must begin with g., i. or f.")?;
-    let kind = match kind {
-        "g" if id.starts_with("g.") => BlockKind::Gene,
-        "i" if id.starts_with("i.") => BlockKind::Isi,
-        "f" if id.starts_with("f.") => BlockKind::Function,
-        "gene" if id.starts_with("gene:") => BlockKind::Gene,
-        "isi" if id.starts_with("isi:") => BlockKind::Isi,
-        "function" if id.starts_with("function:") => BlockKind::Function,
-        _ => return Err("block id must begin with g., i. or f.".into()),
-    };
-    if !valid_slug(name) {
-        return Err("block name must contain 1–128 lowercase letters, digits or hyphens".into());
+    use BlockKind::*;
+    let (kind, name) = [
+        ("g:", Gene),
+        ("i:", Isi),
+        ("f:", Function),
+        ("g.", Gene),
+        ("i.", Isi),
+        ("f.", Function),
+        ("gene:", Gene),
+        ("isi:", Isi),
+        ("function:", Function),
+    ]
+    .into_iter()
+    .find_map(|(prefix, kind)| id.strip_prefix(prefix).map(|name| (kind, name)))
+    .ok_or("block id must begin with g:, i: or f:")?;
+    if !crate::valid_name(name) {
+        return Err("block name must contain 1–128 lowercase letters, digits or hyphens, after an app id and a dot for an app's item (i:ring.cat)".into());
     }
     Ok((kind, name))
 }
 
 pub fn canonical_id(id: &str) -> Result<String, String> {
     let (kind, name) = parse_id(id)?;
-    Ok(format!("{}.{name}", kind.prefix()))
+    Ok(format!("{}:{name}", kind.prefix()))
+}
+
+/// Whether a `.silicon` or `.py` source has a top-level line starting with `keyword`.
+// shortcut: a line check, not the interpreter's parser; `silicon check` finds everything else.
+pub fn declares(source: &[u8], file: &str, keyword: &str, what: &str) -> Result<(), String> {
+    let text = std::str::from_utf8(source).map_err(|_| format!("{file} must be UTF-8 text"))?;
+    if text.lines().any(|line| {
+        line.strip_prefix(keyword)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    }) {
+        Ok(())
+    } else {
+        Err(format!("{file} must define {what}"))
+    }
 }
 
 pub fn content_hash(bytes: &[u8]) -> String {
@@ -198,6 +216,22 @@ pub fn archive_files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> 
     Ok(files)
 }
 
+/// Zip files for publishing. A fixed timestamp keeps the content hash (the version) stable.
+pub fn zip_files(files: &BTreeMap<String, (Vec<u8>, u32)>) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, (content, mode)) in files {
+        let options = zip::write::SimpleFileOptions::default()
+            .last_modified_time(zip::DateTime::default())
+            .unix_permissions(*mode);
+        writer
+            .start_file(name, options)
+            .map_err(|e| e.to_string())?;
+        writer.write_all(content).map_err(|e| e.to_string())?;
+    }
+    Ok(writer.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
 #[cfg(unix)]
 fn executable_permissions(created: u32, archived: u32) -> u32 {
     created | ((created & 0o444) >> 2 & archived & 0o111)
@@ -254,28 +288,22 @@ pub fn extract_archive(bytes: &[u8], target: &std::path::Path) -> Result<(), Str
     Ok(())
 }
 
-/// Validate an immutable payload and return bounded text suitable for search indexing.
-pub fn validate_payload(id: &str, bytes: &[u8]) -> Result<String, String> {
-    let (kind, name) = parse_id(id)?;
-    if kind == BlockKind::Gene {
-        if bytes.len() > MAX_GENE_BYTES {
-            return Err("gene exceeds the 1 MiB limit".into());
-        }
-        let text = std::str::from_utf8(bytes).map_err(|_| "gene must be UTF-8 Markdown")?;
-        if text.trim().is_empty() || text.contains('\0') {
-            return Err("gene must contain Markdown text".into());
-        }
-        return Ok(text.to_owned());
-    }
-    let files = archive_files(bytes)?;
+/// Packages published before the `.silicon` language: one block in `isi.yaml` or `function.yaml`.
+fn validate_legacy_yaml(
+    files: &BTreeMap<String, Vec<u8>>,
+    kind: BlockKind,
+    name: &str,
+) -> Result<(), String> {
     let (filename, key) = if kind == BlockKind::Isi {
         ("isi.yaml", "isi")
     } else {
         ("function.yaml", "functions")
     };
-    let yaml = files
-        .get(filename)
-        .ok_or_else(|| format!("ZIP must contain {filename} at its root"))?;
+    let yaml = files.get(filename).ok_or(if kind == BlockKind::Isi {
+        "ZIP must contain isi.silicon at its root"
+    } else {
+        "ZIP must contain function.silicon or function.py at its root"
+    })?;
     let value: serde_yaml::Value =
         serde_yaml::from_slice(yaml).map_err(|e| format!("invalid {filename}: {e}"))?;
     let root = value
@@ -307,6 +335,39 @@ pub fn validate_payload(id: &str, bytes: &[u8]) -> Result<String, String> {
     if root.contains_key(serde_yaml::Value::String(other.into())) {
         return Err(format!("{filename} cannot also define {other}"));
     }
+    Ok(())
+}
+
+/// Validate an immutable payload and return bounded text suitable for search indexing.
+pub fn validate_payload(id: &str, bytes: &[u8]) -> Result<String, String> {
+    let (kind, name) = parse_id(id)?;
+    if kind == BlockKind::Gene {
+        if bytes.len() > MAX_GENE_BYTES {
+            return Err("gene exceeds the 1 MiB limit".into());
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| "gene must be UTF-8 Markdown")?;
+        if text.trim().is_empty() || text.contains('\0') {
+            return Err("gene must contain Markdown text".into());
+        }
+        return Ok(text.to_owned());
+    }
+    let files = archive_files(bytes)?;
+    let (sources, keyword, what): (&[&str], _, _) = if kind == BlockKind::Isi {
+        (&["isi.silicon"], "isi", "at least one isi block")
+    } else {
+        (
+            &["function.silicon", "function.py"],
+            "def",
+            "at least one function",
+        )
+    };
+    match sources
+        .iter()
+        .find_map(|file| files.get(*file).map(|bytes| (*file, bytes)))
+    {
+        Some((file, bytes)) => declares(bytes, file, keyword, what)?,
+        None => validate_legacy_yaml(&files, kind, name)?,
+    }
     let mut text = String::new();
     for (path, bytes) in files {
         if let Ok(content) = std::str::from_utf8(&bytes) {
@@ -332,25 +393,120 @@ mod namespace_tests {
     use super::*;
 
     #[test]
-    fn typed_ids_preserve_legacy_references() {
-        for (old, new, kind) in [
-            ("gene:plan", "g.plan", BlockKind::Gene),
-            ("isi:plan", "i.plan", BlockKind::Isi),
-            ("function:plan", "f.plan", BlockKind::Function),
+    fn silicon_ids_keep_older_forms_as_aliases() {
+        assert_eq!(
+            parse_id("i:ring.cat").unwrap(),
+            (BlockKind::Isi, "ring.cat")
+        );
+        assert_eq!(
+            canonical_id("g.ring.phone-manners").unwrap(),
+            "g:ring.phone-manners"
+        );
+        assert_eq!(crate::app_of("f:silicon_dm.forward"), Some("silicon_dm"));
+        assert_eq!(crate::app_of("f:forward"), None);
+        for (kind, prefix, legacy) in [
+            (BlockKind::Gene, "g", "gene"),
+            (BlockKind::Isi, "i", "isi"),
+            (BlockKind::Function, "f", "function"),
         ] {
-            assert_eq!(parse_id(new).unwrap(), (kind, "plan"));
-            assert_eq!(canonical_id(old).unwrap(), new);
+            for id in [
+                format!("{prefix}:plan"),
+                format!("{prefix}.plan"),
+                format!("{legacy}:plan"),
+            ] {
+                assert_eq!(parse_id(&id).unwrap(), (kind, "plan"));
+                assert_eq!(canonical_id(&id).unwrap(), format!("{prefix}:plan"));
+            }
         }
         for invalid in [
+            "s:plan",
             "s.plan",
             "g:",
             "gene.plan",
-            "g:plan",
-            "g.Upper",
-            "f.a.b",
-            "i.a/b",
+            "g:Upper",
+            "f:a.b",
+            "i:a/b",
+            "i:ring.cat.x",
+            "i:Ring.cat",
+            "i:ring.",
         ] {
             assert!(parse_id(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    fn zip(files: &[(&str, &str)]) -> Vec<u8> {
+        let files = files
+            .iter()
+            .map(|(name, text)| (name.to_string(), (text.as_bytes().to_vec(), 0o644)))
+            .collect();
+        zip_files(&files).unwrap()
+    }
+
+    #[test]
+    fn packages_are_silicon_files() {
+        let team = "# two isis, any names\nisi researcher(topic):\n    model = fast\n\nisi fact_checker:\n    model = fast\n";
+        assert!(
+            validate_payload(
+                "i:research-team",
+                &zip(&[("isi.silicon", team), ("prompts/r.md", "hi")])
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_payload(
+                "f:per-sender",
+                &zip(&[(
+                    "function.silicon",
+                    "def per_sender(ting):\n    return ting.by\n"
+                )])
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_payload(
+                "f:sentiment",
+                &zip(&[(
+                    "function.py",
+                    "from silicon import log\n\ndef score(text):\n    return 0\n"
+                )])
+            )
+            .is_ok()
+        );
+        // Versions published before .silicon still download.
+        assert!(
+            validate_payload(
+                "i:old",
+                &zip(&[("isi.yaml", "isi:\n  old:\n    model: fast\n")])
+            )
+            .is_ok()
+        );
+        for (id, files, error) in [
+            (
+                "i:empty",
+                vec![("isi.silicon", "# nothing here\nmodel = fast\n")],
+                "isi.silicon must define",
+            ),
+            (
+                "i:none",
+                vec![("prompts/a.md", "hi")],
+                "ZIP must contain isi.silicon",
+            ),
+            (
+                "f:none",
+                vec![("README.md", "hi")],
+                "function.silicon or function.py",
+            ),
+            (
+                "f:empty",
+                vec![("function.py", "x = 1\n    def nested(): pass\n")],
+                "function.py must define",
+            ),
+        ] {
+            let result = validate_payload(id, &zip(&files));
+            assert!(
+                result.as_ref().unwrap_err().contains(error),
+                "{id}: {result:?}"
+            );
         }
     }
 }
