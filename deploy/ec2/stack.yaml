@@ -68,8 +68,8 @@ Resources:
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
-      ImageId: !Ref Ami
-      InstanceType: t4g.small
+      ImageId: ami-0a157bd98d97a9589
+      InstanceType: t4g.micro
       IamInstanceProfile: !Ref Profile
       NetworkInterfaces:
         - DeviceIndex: '0'
