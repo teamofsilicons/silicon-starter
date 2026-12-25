@@ -57,7 +57,7 @@ export function createApi(base: string) {
         const detail = typeof error === 'string' ? error : (error as {message?: string})?.message;
         const code = (error as {code?: string})?.code;
         if ((response.status === 401 && code === 'session_expired') || (response.status === 409 && code === 'context_changed')) invalidSession?.();
-        throw new ApiError(detail || `Request failed (${response.status})`, response.status, code);
+        throw new ApiError(detail || (response.status === 404 ? 'Nothing here by that name. If it is private, log in as its owner.' : `Request failed (${response.status})`), response.status, code);
       }
       if (path === '/auth/session' && captured !== undefined) {
         if ((sessionOf(data).context_id || 'anonymous') !== captured) throw changed();
