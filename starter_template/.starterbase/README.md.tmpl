@@ -1,0 +1,48 @@
+# Classic sample
+
+Last updated: 2026-12-26
+
+## What this is
+
+A small silicon, made with Silicon Starter. It reads the messages it gets, talks to the team in DM and shares files in Briefcase.{% if var.waveform %} It can also use voice messages, through Waveform.{% endif %}
+
+
+Its focus: {{ var.purpose }}
+
+## How it works
+
+1. A message or another event arrives. `flow` in `silicon.yaml` passes it to `intuit`, the one ISI (internal silicon) here.
+2. `intuit` follows the two files in `prompts/` and uses the apps listed in `silicon.yaml`.
+
+| File or folder | What it does |
+| --- | --- |
+| `silicon.yaml` | Who this silicon is, its apps, its ISI and what happens on each event |
+| `prompts/silicon.md` | What it should do and how it should behave |
+| `prompts/tools.md` | How it uses its apps |
+| `.starterbase/` | The recipe that made these files |
+
+## Run and test
+
+```sh
+starter seed --check           # checks the recipe and runs nothing
+silicon compile silicon.yaml   # checks the settings
+silicon connect silicon.yaml   # starts this silicon
+```
+
+## Settings and addresses
+
+Run `starter seed` to change your answers, such as its ID, token, timezone or focus. The files are made again and your own edits stay.
+
+No addresses are set here: each app knows its own.
+
+## Where data is kept
+
+- `workspace/`: its work.
+- `memories/`: its notes.
+- `.starterbase/.state/`: your answers.
+
+## Things that surprise people
+
+- `silicon.yaml` and `.starterbase/.state/` contain this silicon's token. Do not share them.
+- A download updates itself every hour, unless you chose a fixed version. `starter update off` stops that.
+- If you and an update changed the same lines, nothing is changed and updates turn off. Solve it, then run `starter update on`.

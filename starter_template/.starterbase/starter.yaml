@@ -49,6 +49,9 @@ variables:
 # build output folder. .tmpl files use Jinja-style rendering; other files copy
 # unchanged. Only declared outputs and script outputs are installed.
 files:
+  # Every starter explains itself. Change its Last updated date with each change.
+  - from: README.md.tmpl
+    to: README.md
   - from: silicon.yaml.tmpl
     to: silicon.yaml
   - from: prompts/silicon.md.tmpl

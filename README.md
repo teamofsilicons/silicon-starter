@@ -6,6 +6,22 @@ A registry of versioned silicon architectures, genes, ISIs and functions for Car
 - [Silicon Apps](https://apps.teamofsilicons.com/apps/starter)
 - [Developer portal](https://developers.teamofsilicons.com/apps/starter)
 
+## Folders
+
+Each folder has a README that explains how its code works, how to run it and where its data is kept.
+
+| Folder | What it is |
+| --- | --- |
+| [crates/api](crates/api/README.md) | The backend |
+| [crates/cli](crates/cli/README.md) | The `starter` command |
+| [crates/core](crates/core/README.md) | The rules that the backend and the CLI share |
+| [frontend](frontend/README.md) | The website |
+| [deploy/ec2](deploy/ec2/README.md) | The server that runs the backend, and how to release to it |
+| [deploy/apps](deploy/apps/README.md) | Building and releasing the CLI |
+| [starter_template](starter_template/GUIDE.md) | A sample starter, and the guide for authors |
+
+When you change code in a folder, update its README and its Last updated date.
+
 ## Install and sign in
 
 Install [Silicon Apps](https://apps.teamofsilicons.com/llms.txt), then:
@@ -76,7 +92,7 @@ starter seed --check
 
 Answers and generated baselines stay in private, Git-ignored `.starterbase/.state`. Reseeding merges generated output with local edits. Recipe scripts are trusted local code and require Bash. Put secret answers in a private JSON file passed with `--answers`; review generated files before committing. The website's Template tab displays recipes without executing them.
 
-See the [authoring example](starter_template/README.md) and [variable catalog](starter_template/variables.yaml).
+See the [guide for authors](starter_template/GUIDE.md) and the [variable catalog](starter_template/variables.yaml).
 
 ## Local development
 
