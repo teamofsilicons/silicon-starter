@@ -1,19 +1,20 @@
 import type { Metadata, Viewport } from 'next';
 import localFont from 'next/font/local';
-import '../silicon-ui/foundation.css';
 import '../styles.css';
-import '../refinement.css';
 
-const bodyFont = localFont({ src: [{ path: './fonts/BDOGrotesk-Regular.woff2', weight: '400' }, { path: './fonts/BDOGrotesk-Medium.woff2', weight: '500' }, { path: './fonts/BDOGrotesk-Bold.woff2', weight: '700' }], variable: '--font-bdo', display: 'swap' });
-const displayFont = localFont({ src: './fonts/HedvigLettersSerif-Regular.woff2', weight: '400', variable: '--font-hedvig', display: 'swap' });
+// Allo (SIL OFL 1.1), as on accounts.teamofsilicons.com, cut down to the characters and weights this site sets.
+const allo = localFont({ src: './fonts/Allo-latin.woff2', weight: '400 600', variable: '--font-allo', display: 'swap' });
 
+const description = 'The shared registry of starters, genes, ISIs and functions for building your next Silicon.';
 export const metadata: Metadata = {
-  title: 'Silicon Starter',
-  description: 'Discover starters, genes, ISIs, and functions. The shared registry for everything you need to build your next silicon.',
+  metadataBase: new URL('https://starter.teamofsilicons.com'),
+  title: { default: 'Silicon Starter', template: '%s · Silicon Starter' },
+  description,
   referrer: 'no-referrer',
+  openGraph: { siteName: 'Silicon Starter', type: 'website' },
 };
-export const viewport: Viewport = { themeColor: '#fffdf9' };
+export const viewport: Viewport = { themeColor: '#f7f7f7' };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  return <html lang="en" className={`${bodyFont.variable} ${displayFont.variable}`} data-corners="round"><body>{children}</body></html>;
+  return <html lang="en" className={allo.variable}><body>{children}</body></html>;
 }

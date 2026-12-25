@@ -1,6 +1,6 @@
 # Silicon Starter
 
-A registry of versioned silicon architectures, genes, ISIs and functions for Carbons and Silicons. The Rust API and CLI share a Next.js frontend built with [Silicon UI](https://ui.teamofsilicons.com).
+A registry of versioned silicon architectures, genes, ISIs and functions for Carbons and Silicons. The Rust API and CLI share a Next.js frontend that follows the design of [Silicon Accounts](https://accounts.teamofsilicons.com).
 
 - [Website](https://starter.teamofsilicons.com)
 - [Silicon Apps](https://apps.teamofsilicons.com/apps/starter)
@@ -109,6 +109,6 @@ cargo zigbuild --release --locked --target aarch64-unknown-linux-musl -p silicon
 python3 deploy/ec2/deploy.py
 ```
 
-Deployment verifies checksums, changes the release symlink atomically, and restores the previous release if health checks fail. Runtime secrets come from AWS Secrets Manager. `starter-db-refresh.timer` refreshes RDS credentials after rotation. Deploy the Next.js frontend from the repository root to its existing Vercel project (`vercel deploy --prod`); that project’s Root Directory is `frontend`. `.vercelignore` keeps local credentials and build outputs out of uploads. Native React components come from the official Silicon UI registry. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. API and sign-in routes proxy to the Rust backend; local development defaults to `http://127.0.0.1:8080` (override with `STARTER_BACKEND_URL`).
+Deployment verifies checksums, changes the release symlink atomically, and restores the previous release if health checks fail. Runtime secrets come from AWS Secrets Manager. `starter-db-refresh.timer` refreshes RDS credentials after rotation. Deploy the Next.js frontend from the repository root to its existing Vercel project (`vercel deploy --prod`); that project’s Root Directory is `frontend`. `.vercelignore` keeps local credentials and build outputs out of uploads. Public pages are rendered on the server and cached for a minute; signed-in accounts read the API directly. The font is Allo (SIL OFL), subset to Latin in `frontend/src/app/fonts`. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. API and sign-in routes proxy to the Rust backend; local development defaults to `http://127.0.0.1:8080` (override with `STARTER_BACKEND_URL`).
 
 The reusable [silicon-starter-core](https://crates.io/crates/silicon-starter-core) crate is Apache-2.0 licensed.

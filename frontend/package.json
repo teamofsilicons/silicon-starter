@@ -11,18 +11,14 @@
     "test": "node --experimental-strip-types tests/catalog.test.ts"
   },
   "dependencies": {
-    "next": "16.4.0",
+    "next": "16.4.6",
     "react": "19.3.0",
-    "react-dom": "19.3.0",
-    "motion": "^13.4.0",
-    "lucide-react": "^1.47.0",
-    "@radix-ui/react-dialog": "^1.1.23",
-    "@radix-ui/react-select": "^2.3.7"
+    "react-dom": "19.3.0"
   },
   "devDependencies": {
-    "typescript": "^5.7.2",
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
-    "@types/react-dom": "^19.0.0"
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.2"
   }
 }
