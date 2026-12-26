@@ -37,7 +37,7 @@ deploy/pods/test.sh starter
 deploy/pods/rust-tests.sh -p silicon-starter-api --locked
 ```
 
-The tests remove everything they started. On GitHub, [`pod.yml`](../../.github/workflows/pod.yml) runs them for every push to `next/pods`.
+The tests remove everything they started. On GitHub, [`pod.yml`](../../.github/workflows/pod.yml) runs them for every pull request and every push to `main` that changes the backend.
 
 ## What the test leaves out
 
