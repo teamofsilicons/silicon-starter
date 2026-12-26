@@ -71,6 +71,16 @@ impl Objects {
     pub fn memory() -> Self {
         Self(Place::Memory(Default::default()))
     }
+    /// Puts other bytes under the name of a saved file, to show that somebody notices.
+    #[cfg(test)]
+    pub fn damage(&self, kind: Kind, sha256: &str, bytes: Vec<u8>) {
+        if let Place::Memory(files) = &self.0 {
+            files
+                .lock()
+                .unwrap()
+                .insert(Self::name(kind, sha256), bytes);
+        }
+    }
     fn name(kind: Kind, sha256: &str) -> String {
         format!("{}/{sha256}", kind.folder())
     }
