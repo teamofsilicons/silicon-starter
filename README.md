@@ -17,6 +17,7 @@ Each folder has a README that explains how its code works, how to run it and whe
 | [crates/core](crates/core/README.md) | The rules that the backend and the CLI share |
 | [frontend](frontend/README.md) | The website |
 | [deploy/ec2](deploy/ec2/README.md) | The server that runs the backend, and how to release to it |
+| [deploy/pods](deploy/pods/README.md) | The backend as several small copies side by side. Not live yet |
 | [deploy/apps](deploy/apps/README.md) | Building and releasing the CLI |
 | [starter_template](starter_template/GUIDE.md) | A sample starter, and the guide for authors |
 
@@ -117,19 +118,20 @@ bash scripts/check-sample.sh target/debug/starter
 
 ```sh
 cargo fmt --check
-cargo test --workspace
+cargo test -p starter -p silicon-starter-core
+deploy/pods/test.sh -p silicon-starter-api   # the API's tests, needs Docker
 cargo check --workspace
 cargo clippy --workspace -- -D warnings
 npm --prefix frontend ci
 npm --prefix frontend run check
 npm --prefix frontend run build
-STARTER_BIND=127.0.0.1:8080 SILICON_STARTER_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
+STARTER_BIND=127.0.0.1:8080 SILICON_STARTER_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api -- serve
 npm --prefix frontend run dev -- --hostname 127.0.0.1
 ```
 
-Set `STARTER_ACCOUNTS_APP_ID=starter`, `STARTER_ACCOUNTS_APP_SECRET`, `STARTER_AUTH_FILE`, and a stable 64-hex `STARTER_AUTH_ENCRYPTION_KEY`. Register the frontend's `/auth/callback` URL in the developer portal and enable device flow for Carbon CLI sign-in.
+The API needs a PostgreSQL database, an S3 bucket and a stable 64-hex `STARTER_AUTH_ENCRYPTION_KEY`; [`.env.example`](.env.example) lists every setting. For sign-in, also set `STARTER_ACCOUNTS_APP_ID=starter` and `STARTER_ACCOUNTS_APP_SECRET`. Register the frontend's `/auth/callback` URL in the developer portal and enable device flow for Carbon CLI sign-in.
 
-The API uses `STARTER_DATABASE_URL` (or `DATABASE_URL`) for durable catalog data. An unavailable configured database stops startup. Without a database, catalog data is in memory.
+Run `cargo run -p silicon-starter-api -- migrate` once before the first start and after an update that changes tables. Without its database, the API does not start.
 
 Release verification uses Rust tests, compilation, type checking, linting, live API/browser checks and Silicon Apps' required executable validation.
 
