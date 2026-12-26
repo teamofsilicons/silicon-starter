@@ -6,11 +6,12 @@ Starter 0.4 uses Silicon Accounts and Silicon Apps. Configure the `starter` appl
 
 - `STARTER_ACCOUNTS_APP_ID=starter`
 - `STARTER_ACCOUNTS_APP_SECRET`: the new application's secret, stored only on the backend.
-- `ACCOUNTS_URL=https://accounts.teamofsilicons.com`
+- `SILICON_ACCOUNTS_BACKEND_URL`: only for another Accounts; defaults to `https://backend.accounts.teamofsilicons.com`.
+- `SILICON_BRIEFCASE_BACKEND_URL`: only for another Briefcase; defaults to `https://backend.briefcase.teamofsilicons.com`.
 - `STARTER_AUTH_FILE=/var/lib/starter/auth-accounts.enc`
 - `STARTER_AUTH_ENCRYPTION_KEY`: stable 32-byte hex key, preserved across deployments.
 - `STARTER_ACCOUNTS_WEBHOOK_SECRET`: signing secret for `/webhooks/accounts`.
-- `STARTER_FRONTEND_URL=https://starter.teamofsilicons.com`
+- `SILICON_STARTER_URL`: only for another website; defaults to `https://starter.teamofsilicons.com`.
 - `STARTER_DATABASE_URL`: existing PostgreSQL database.
 
 Register `https://starter.teamofsilicons.com/auth/callback` and the required local development callback. Enable `device_flow` for Carbon CLI sign-in and `remember_browser` for hosted sign-in. Every authenticated request checks Accounts for session revocation. Webhooks update display handles without changing UUID ownership; delayed events never revoke a newer sign-in.

@@ -57,13 +57,33 @@ fn origin_ok(headers: &HeaderMap) -> bool {
 }
 pub(super) async fn context_guard(
     State(s): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    // The website's page sends large publications here itself. Its cookie stays with the
+    // website, so a permission stands in for the session, and every check below applies.
+    if request.uri().path() == "/api/v1/blocks"
+        && let Some(permission) = request.headers_mut().remove("x-starter-upload")
+    {
+        let session = s
+            .auth
+            .spend_upload(permission.to_str().unwrap_or_default())
+            .await
+            .and_then(|session| session.parse().ok());
+        match session {
+            Some(session) if !request.headers().contains_key("x-starter-session") => {
+                request.headers_mut().insert("x-starter-session", session);
+            }
+            _ => return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"upload_expired","message":"This upload took too long to start. Try again."}}))).into_response(),
+        }
+    }
     let headers = request.headers();
     let path = request.uri().path();
     let protected = path.starts_with("/api/")
-        || matches!(path, "/auth/context" | "/auth/contexts" | "/auth/logout");
+        || matches!(
+            path,
+            "/auth/context" | "/auth/contexts" | "/auth/logout" | "/auth/upload"
+        );
     let marker = headers
         .get("x-starter-context")
         .and_then(|v| v.to_str().ok());
@@ -133,6 +153,8 @@ async fn start_login(
     }
     let return_to = validated_return(options.return_to.as_deref())
         .map_err(|e| (StatusCode::BAD_REQUEST, Json(json!({"error":e}))))?;
+    let accounts = s.auth.accounts().await.map_err(unavailable)?;
+    let mut url = accounts.sign_in_page().await.map_err(unavailable)?;
     let (nonce, group) = s
         .auth
         .begin_browser_login(
@@ -149,9 +171,6 @@ async fn start_login(
         .await
         .map_err(unavailable)?;
     let callback = format!("{}/auth/callback", frontend_url());
-    let accounts = s.auth.accounts().await.map_err(unavailable)?;
-    let mut url =
-        url::Url::parse(&format!("{}/authorize", accounts.base_url)).expect("Accounts URL");
     url.query_pairs_mut()
         .append_pair("app_id", &accounts.app_id)
         .append_pair("redirect_uri", &callback)
@@ -224,93 +243,48 @@ async fn bound_attempt(
         .await
         .map_err(|error| (StatusCode::UNAUTHORIZED, Json(json!({"error":error}))))
 }
-fn popup_completion(
-    attempt: &auth::BrowserAttempt,
-    state: &str,
-    complete: bool,
-    can_retry: bool,
-) -> Response {
-    let origin = url::Url::parse(&frontend_url())
-        .expect("configured frontend URL")
-        .origin()
-        .ascii_serialization();
-    let message = json!({"type":"starter:login","attempt_id":attempt.attempt_id,"status":if complete {"complete"} else {"error"}});
-    // JSON escapes '<' so neither configuration nor message data can end the script element.
-    let message = message.to_string().replace('<', "\\u003c");
-    let origin = serde_json::to_string(&origin)
-        .expect("origin JSON")
-        .replace('<', "\\u003c");
-    let destination = serde_json::to_string(&attempt.return_to)
-        .expect("return JSON")
-        .replace('<', "\\u003c");
-    let label = if complete {
-        "Signed in. You can close this window."
-    } else {
-        "Sign-in could not complete. Retry this attempt, or return to Starter."
-    };
-    let retry = serde_json::to_string(&format!(
-        "/auth/callback?state={}",
-        urlencoding::encode(state)
-    ))
-    .expect("retry JSON");
-    let hide_retry = complete || !can_retry;
-    let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>Starter sign-in</title></head><body><p>{label}</p><p><a id="return">Return to Starter</a></p><p><a id="retry">Retry this login</a></p><script>history.replaceState(null,"","/auth/callback");document.getElementById("return").href={destination};const retry=document.getElementById("retry");retry.href={retry};retry.hidden={hide_retry};if(window.opener){{window.opener.postMessage({message},{origin});if({complete})window.close();}}else if({complete}){{location.replace({destination});}}</script></body></html>"#
-    );
-    let mut response = axum::response::Html(html).into_response();
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    response
-        .headers_mut()
-        .insert("referrer-policy", HeaderValue::from_static("no-referrer"));
-    response
+#[derive(Deserialize)]
+pub(super) struct Callback {
+    state: Option<String>,
+    code: Option<String>,
+    /// Set when Accounts sent the person back without signing them in.
+    error: Option<String>,
 }
+/// Finishes a hosted sign-in for the website's `/auth/callback` page, which passes on
+/// what Accounts sent it. `attempt` tells that page where to go next.
 pub(super) async fn auth_callback(
     headers: HeaderMap,
-    Query(q): Query<HashMap<String, String>>,
     State(s): State<AppState>,
-) -> Response {
-    let state = q.get("state").map(String::as_str);
-    let attempt = match bound_attempt(&s, &headers, state).await {
-        Ok(attempt) => attempt,
-        Err(error) => return error.into_response(),
-    };
-    let can_retry = !q.contains_key("error");
-    let result = if can_retry {
-        browser_login(&s, &headers, q.get("code").map(String::as_str), state).await
-    } else {
-        Err((
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error":"Silicon Accounts sign-in was not completed"})),
-        ))
-    };
-    match result {
-        Ok(cookies) if attempt.popup => (
-            cookies,
-            popup_completion(&attempt, state.expect("bound state"), true, false),
-        )
-            .into_response(),
-        Ok(cookies) => (cookies, Redirect::to(&attempt.return_to)).into_response(),
-        Err(_) => popup_completion(&attempt, state.expect("bound state"), false, can_retry),
-    }
-}
-#[derive(Deserialize)]
-pub(super) struct AuthCallbackBody {
-    pub code: String,
-    pub state: Option<String>,
-}
-pub(super) async fn auth_callback_json(
-    headers: HeaderMap,
-    State(s): State<AppState>,
-    Json(body): Json<AuthCallbackBody>,
+    Json(callback): Json<Callback>,
 ) -> Response {
     if !origin_ok(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match browser_login(&s, &headers, Some(&body.code), body.state.as_deref()).await {
-        Ok(cookies) => (cookies, Json(json!({"authenticated":true}))).into_response(),
-        Err(e) => e.into_response(),
+    let state = callback.state.as_deref();
+    let attempt = match bound_attempt(&s, &headers, state).await {
+        Ok(attempt) => {
+            json!({"attempt_id":attempt.attempt_id,"popup":attempt.popup,"return_to":attempt.return_to})
+        }
+        Err(error) => return error.into_response(),
+    };
+    if callback.error.is_some() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"Silicon Accounts sign-in was not completed","attempt":attempt,"can_retry":false})),
+        )
+            .into_response();
+    }
+    match browser_login(&s, &headers, callback.code.as_deref(), state).await {
+        Ok(cookies) => (
+            cookies,
+            Json(json!({"authenticated":true,"attempt":attempt})),
+        )
+            .into_response(),
+        Err((status, Json(mut body))) => {
+            body["attempt"] = attempt;
+            body["can_retry"] = json!(true);
+            (status, Json(body)).into_response()
+        }
     }
 }
 async fn browser_login(
@@ -501,6 +475,14 @@ pub(super) async fn auth_context(
         },
         Err(e) => unavailable(e).into_response(),
     }
+}
+/// Lets the signed-in page send one publication straight to this server.
+pub(super) async fn auth_upload(headers: HeaderMap, State(s): State<AppState>) -> Response {
+    let Some(id) = session_id(&headers) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let permission = s.auth.permit_upload(&id).await;
+    Json(json!({"permission":permission,"expires_in":auth::UPLOAD_SECONDS})).into_response()
 }
 pub(super) async fn auth_logout(headers: HeaderMap, State(s): State<AppState>) -> Response {
     if !origin_ok(&headers) {

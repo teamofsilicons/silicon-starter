@@ -373,6 +373,23 @@ during an unattended update, defer for attention and an explicit replacement.
 It never silently replaces a saved choice with a new default. Answers and
 source state are committed only after the complete build and merge succeed.
 
+## Addresses of Team of Silicons apps
+
+Pages people open are at `https://<app>.teamofsilicons.com`. Servers answer at
+`https://backend.<app>.teamofsilicons.com`. In recipes, scripts, templates, and
+anything they generate, link to the page and call the server. Make each server
+address a variable, so one starter works for any company:
+
+```yaml
+briefcase_backend_url:
+  type: string
+  default: ! printenv SILICON_BRIEFCASE_BACKEND_URL !>> "https://backend.briefcase.teamofsilicons.com"
+```
+
+`SILICON_<APP>_BACKEND_URL` names a server and `SILICON_<APP>_URL` its pages.
+Keep a generated project's addresses together in one file that reads these
+names, so moving to another server never needs a code change.
+
 ## Rendering and script contract
 
 1. Resolve YAML variables in declaration order, checking conditions, preparing

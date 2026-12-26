@@ -42,12 +42,12 @@ export function createApi(base: string) {
       if (context !== undefined && context !== next) throw changed();
       context = next;
     },
-    async request<T>(path: string, init?: RequestInit): Promise<T> {
+    async request<T>(path: string, init?: RequestInit, server = base): Promise<T> {
       const captured = context;
       const headers = new Headers(init?.headers);
       if (init?.body !== undefined && !headers.has('content-type')) headers.set('content-type', 'application/json');
       if (captured) headers.set('x-starter-context', captured);
-      const response = await fetch(`${base}${path}`, { credentials: 'include', ...init, headers });
+      const response = await fetch(`${server}${path}`, { credentials: 'include', ...init, headers });
       const text = response.status === 204 ? '' : await response.text();
       if (captured !== context) throw changed();
       let data: unknown;

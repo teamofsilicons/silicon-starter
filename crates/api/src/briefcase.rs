@@ -617,13 +617,10 @@ struct Provider {
 }
 impl Provider {
     fn from_env() -> Result<Self> {
-        Self::new(
-            &std::env::var("BRIEFCASE_URL")
-                .unwrap_or_else(|_| "https://api.briefcase.teamofsilicons.com".into()),
-        )
+        Self::new(&crate::endpoints::briefcase_backend()?)
     }
     fn new(base: &str) -> Result<Self> {
-        crate::accounts::validate_url(base)?;
+        crate::endpoints::validate_url(base)?;
         Ok(Self {
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())

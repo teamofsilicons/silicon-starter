@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { blockDraftKey, blockDraftStore, type BlockDraft } from './block-draft';
 import { catalogTypes, parseBlockId, selectedKind } from './catalog';
-import { API, api, message } from './client';
+import { API, api, message, upload } from './client';
 import { Command } from './copy-button';
 import { blockUrl, ownerUrl, repoUrl } from './links';
 import { PixelMark } from './pixel-mark';
@@ -72,7 +72,7 @@ export function PublishBlock(props: { id?: string; initialKind?: Block['kind'] }
 }
 
 function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey: string }) {
-  const { session, login } = useSession();
+  const { session, login, backend } = useSession();
   const router = useRouter();
   const account = session.actor;
   const [kind, setKind] = useState<Block['kind']>(props.initialKind || 'gene');
@@ -148,7 +148,7 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
         setPending(draft);
       }
       if (!active.current) return;
-      const item = await api<Block>('/api/v1/blocks', { method: 'POST', headers: { 'Idempotency-Key': draft.key }, body: JSON.stringify(draft.body) });
+      const item = await upload<Block>(backend, '/api/v1/blocks', { headers: { 'Idempotency-Key': draft.key }, body: JSON.stringify(draft.body) });
       await blockDraftStore(props.draftKey, 'remove');
       if (active.current) router.push(blockUrl(item.id));
     } catch (error) { if (active.current) setError(message(error)); }

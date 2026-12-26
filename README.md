@@ -123,15 +123,27 @@ cargo clippy --workspace -- -D warnings
 npm --prefix frontend ci
 npm --prefix frontend run check
 npm --prefix frontend run build
-STARTER_BIND=127.0.0.1:8080 STARTER_FRONTEND_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
+STARTER_BIND=127.0.0.1:8080 SILICON_STARTER_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
 npm --prefix frontend run dev -- --hostname 127.0.0.1
 ```
 
-Set `STARTER_ACCOUNTS_APP_ID=starter`, `STARTER_ACCOUNTS_APP_SECRET`, `STARTER_AUTH_FILE`, and a stable 64-hex `STARTER_AUTH_ENCRYPTION_KEY`. Accounts defaults to `https://accounts.teamofsilicons.com`; override with `ACCOUNTS_URL`. Register the frontend's `/auth/callback` URL in the developer portal and enable device flow for Carbon CLI sign-in.
+Set `STARTER_ACCOUNTS_APP_ID=starter`, `STARTER_ACCOUNTS_APP_SECRET`, `STARTER_AUTH_FILE`, and a stable 64-hex `STARTER_AUTH_ENCRYPTION_KEY`. Register the frontend's `/auth/callback` URL in the developer portal and enable device flow for Carbon CLI sign-in.
 
-The API uses `STARTER_DATABASE_URL` (or `DATABASE_URL`) for durable catalog data. An unavailable configured database stops startup. Without a database, catalog data is in memory. The CLI defaults to `https://backend.starter.teamofsilicons.com`; override with `--api` or `STARTER_API_URL`.
+The API uses `STARTER_DATABASE_URL` (or `DATABASE_URL`) for durable catalog data. An unavailable configured database stops startup. Without a database, catalog data is in memory.
 
 Release verification uses Rust tests, compilation, type checking, linting, live API/browser checks and Silicon Apps' required executable validation.
+
+### Addresses
+
+Pages people open are on `<app>.teamofsilicons.com`; servers answer on `backend.<app>.teamofsilicons.com`. Each part keeps every address it uses in one file, and none needs a new build to change:
+
+| Part | File | Set with |
+| --- | --- | --- |
+| API | `crates/api/src/endpoints.rs` | `SILICON_ACCOUNTS_BACKEND_URL`, `SILICON_BRIEFCASE_BACKEND_URL`, `SILICON_STARTER_URL` |
+| CLI | `crates/cli/src/endpoints.rs` | `--starter-backend-url`, `SILICON_STARTER_BACKEND_URL`, or `starter config set starter-backend-url <url>`; `starter config` lists the rest |
+| Website | `frontend/src/endpoints.ts` | `SILICON_STARTER_BACKEND_URL`, `SILICON_STARTER_URL`, `SILICON_APPS_URL`, `SILICON_ACCOUNTS_URL` or `SILICON_ACCOUNTS_BACKEND_URL` |
+
+A flag wins over the environment, then the saved setting, then the default. To use your own Silicon Accounts, set only `SILICON_ACCOUNTS_BACKEND_URL`: the sign-in page comes from its `/.well-known/openid-configuration`. A sign-in belongs to the Accounts that issued it, so changing Accounts asks people to sign in again.
 
 ## Release and deployment
 
@@ -144,6 +156,6 @@ cargo zigbuild --release --locked --target aarch64-unknown-linux-musl -p silicon
 python3 deploy/ec2/deploy.py
 ```
 
-Deployment verifies checksums, changes the release symlink atomically, and restores the previous release if health checks fail. Runtime secrets come from AWS Secrets Manager. `starter-db-refresh.timer` refreshes RDS credentials after rotation. Deploy the Next.js frontend from the repository root to its existing Vercel project (`vercel deploy --prod`); that project’s Root Directory is `frontend`. `.vercelignore` keeps local credentials and build outputs out of uploads. Public pages are rendered on the server and cached for a minute; signed-in accounts read the API directly. The font is Allo (SIL OFL), subset to Latin in `frontend/src/app/fonts`. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. API and sign-in routes proxy to the Rust backend; local development defaults to `http://127.0.0.1:8080` (override with `STARTER_BACKEND_URL`).
+Deployment verifies checksums, changes the release symlink atomically, and restores the previous release if health checks fail. Runtime secrets come from AWS Secrets Manager. `starter-db-refresh.timer` refreshes RDS credentials after rotation. Deploy the Next.js frontend from the repository root to its existing Vercel project (`vercel deploy --prod`); that project’s Root Directory is `frontend`. `.vercelignore` keeps local credentials and build outputs out of uploads. Public pages are rendered on the server and cached for a minute; signed-in accounts read the API directly. The font is Allo (SIL OFL), subset to Latin in `frontend/src/app/fonts`. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. The website passes `/api` and `/auth` calls to the Rust backend (`frontend/src/proxy.ts`), and serves the page Accounts returns people to; local development defaults to `http://127.0.0.1:8080`. Block publications can be larger than Vercel passes on, so the browser sends them straight to the API with a permission that works once. Release the API and the website together when sign-in changes.
 
 The reusable [silicon-starter-core](https://crates.io/crates/silicon-starter-core) crate is Apache-2.0 licensed.

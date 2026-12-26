@@ -50,7 +50,7 @@ def secret(name):
 
 env = json.loads(secret('silicon-starter/production/runtime'))
 env['STARTER_DATABASE_URL'] = secret('silicon-starter/production/database-url').strip()
-env.update(STARTER_BIND='127.0.0.1:8080', STARTER_FRONTEND_URL='https://starter.teamofsilicons.com')
+env.update(STARTER_BIND='127.0.0.1:8080')
 # Preserve the previous encrypted sessions for rollback; Accounts uses a new format.
 env.setdefault('STARTER_AUTH_FILE', '/var/lib/starter/auth-accounts.enc')
 if not re.fullmatch(r'[0-9a-fA-F]{64}', env.get('STARTER_AUTH_ENCRYPTION_KEY', '')):

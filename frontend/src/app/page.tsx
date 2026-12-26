@@ -3,9 +3,10 @@ import type { ReactNode } from 'react';
 import { Card } from '../card';
 import { catalogTypes, kindUrl, selectCatalog, type CatalogKind } from '../catalog';
 import { Command } from '../copy-button';
+import { starterInApps } from '../endpoints';
 import { github } from '../links';
 import { PixelMark } from '../pixel-mark';
-import { loadCatalog } from '../server';
+import { accountsPages, loadCatalog } from '../server';
 import { Glyph, Icon } from '../ui';
 
 export const revalidate = 60;
@@ -19,7 +20,8 @@ const Tile = ({ kind }: { kind: CatalogKind }) => <span className="tile" data-in
 const Pair = ({ children }: { children: ReactNode }) => <span className="pair">{children}</span>;
 
 export default async function Landing() {
-  const items = selectCatalog(await loadCatalog() || [], '', '', 'downloads').slice(0, 3);
+  const [catalog, accounts] = await Promise.all([loadCatalog(), accountsPages()]);
+  const items = selectCatalog(catalog || [], '', '', 'downloads').slice(0, 3);
   const creatures = [...items.map(item => item.id), 's.classic', 'g.creativity', 'i.researcher'].slice(0, 3);
   return <div className="landing">
     <header className="landing-bar">
@@ -43,6 +45,6 @@ export default async function Landing() {
       </section>
       {items.length > 0 && <section className="popular"><header><h2>Popular in the registry</h2><Link href="/explore">See all<Icon name="right" size={16} /></Link></header><div className="cards">{items.map(item => <Card key={item.id} item={item} />)}</div></section>}
     </main>
-    <footer className="landing-footer"><span><Glyph />Team of Silicons</span><Link href="/new">Publish</Link><Link href="/docs">Documentation</Link><a href="https://apps.teamofsilicons.com/apps/starter">Silicon Apps</a><a href="https://accounts.teamofsilicons.com">Accounts</a><a href={github}>GitHub</a></footer>
+    <footer className="landing-footer"><span><Glyph />Team of Silicons</span><Link href="/new">Publish</Link><Link href="/docs">Documentation</Link><a href={starterInApps()}>Silicon Apps</a>{accounts && <a href={accounts}>Accounts</a>}<a href={github}>GitHub</a></footer>
   </div>;
 }

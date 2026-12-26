@@ -28,6 +28,7 @@ mod authority;
 mod blocks;
 mod briefcase;
 mod durable;
+mod endpoints;
 mod feature_routes;
 mod files;
 mod namespaces;
@@ -117,10 +118,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/auth/login", get(auth_login))
         .route("/auth/attempt", post(auth_attempt))
-        .route(
-            "/auth/callback",
-            get(auth_callback).post(auth_callback_json),
-        )
+        .route("/auth/callback", post(auth_callback))
         .route("/auth/cli", post(auth_cli))
         .route("/auth/cli/start", post(auth_cli_start))
         .route("/auth/cli/complete", post(auth_cli_complete))
@@ -128,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/session", get(auth_session))
         .route("/auth/contexts", get(auth_contexts))
         .route("/auth/context", post(auth_context))
+        .route("/auth/upload", post(auth_upload))
         .route("/auth/logout", post(auth_logout))
         .route("/webhooks/accounts", post(accounts_webhook))
         .layer(axum::middleware::from_fn_with_state(
@@ -138,8 +137,7 @@ pub fn router(state: AppState) -> Router {
         .layer(
             tower_http::cors::CorsLayer::new()
                 .allow_origin(
-                    std::env::var("STARTER_FRONTEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:3000".into())
+                    frontend_url()
                         .parse::<HeaderValue>()
                         .expect("valid frontend origin"),
                 )
@@ -149,6 +147,7 @@ pub fn router(state: AppState) -> Router {
                     HeaderName::from_static("content-type"),
                     HeaderName::from_static("x-starter-session"),
                     HeaderName::from_static("x-starter-context"),
+                    HeaderName::from_static("x-starter-upload"),
                     HeaderName::from_static("idempotency-key"),
                     HeaderName::from_static("x-starter-mode"),
                     HeaderName::from_static("x-accounts-signature"),
@@ -185,7 +184,7 @@ async fn save_state_unlocked(s: &AppState) -> Result<(), String> {
 }
 async fn health() -> Json<serde_json::Value> {
     Json(
-        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":"https://accounts.teamofsilicons.com"}),
+        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":endpoints::accounts_backend().ok()}),
     )
 }
 async fn authenticated_session(
@@ -774,19 +773,14 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 fn frontend_url() -> String {
-    std::env::var("STARTER_FRONTEND_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:3000".into())
-        .trim_end_matches('/')
-        .to_owned()
+    // `run` refuses to start with an address that does not validate.
+    endpoints::starter_pages().expect("valid Starter address")
 }
 fn app_id() -> String {
     std::env::var("STARTER_ACCOUNTS_APP_ID").unwrap_or_else(|_| "starter".into())
 }
 fn secure_cookie() -> &'static str {
-    if std::env::var("STARTER_FRONTEND_URL")
-        .ok()
-        .is_some_and(|v| v.starts_with("https://"))
-    {
+    if frontend_url().starts_with("https://") {
         "; Secure"
     } else {
         ""
@@ -928,6 +922,9 @@ async fn accounts_webhook(
 }
 
 pub async fn run(bind: &str) -> Result<(), Box<dyn std::error::Error>> {
+    endpoints::starter_pages()?;
+    endpoints::accounts_backend()?;
+    endpoints::briefcase_backend()?;
     auth::validate_app_id(&app_id())?;
     if let Ok(id) = std::env::var("BRIEFCASE_APP_ID") {
         auth::validate_app_id(&id)?;

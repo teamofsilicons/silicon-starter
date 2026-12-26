@@ -34,6 +34,7 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 | `GET`, `POST /api/v1/blocks` | Lists or publishes genes, ISIs and functions |
 | `GET /api/v1/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
 | `/auth/...` | Sign-in for the website and the CLI, switching accounts, and sign-out |
+| `POST /auth/upload` | Gives the browser a permission to publish one block straight to this server. It works once, for two minutes |
 | `POST /webhooks/accounts` | Signed messages from Accounts, for example when a handle changes |
 
 ## Run and test
@@ -41,7 +42,7 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 From the top folder of the repo:
 
 ```sh
-STARTER_BIND=127.0.0.1:8080 STARTER_FRONTEND_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
+STARTER_BIND=127.0.0.1:8080 SILICON_STARTER_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
 cargo test -p silicon-starter-api
 cargo clippy -p silicon-starter-api -- -D warnings
 ```
@@ -50,17 +51,18 @@ Without other settings it starts with an empty catalog that is gone when it stop
 
 ## Settings
 
-All settings are environment variables. The addresses it calls are read in `src/accounts.rs` (Accounts) and `src/briefcase.rs` (Briefcase).
+All settings are environment variables. Every address is in `src/endpoints.rs`. It must be `https`, except on your own computer.
 
 | Name | What it does |
 | --- | --- |
 | `STARTER_BIND` | Address and port to listen on. Default `0.0.0.0:8080` |
-| `STARTER_FRONTEND_URL` | The website's address: the only site allowed to call it from a browser, and where people return after sign-in |
+| `SILICON_STARTER_URL` | The website's address: the only site allowed to call it from a browser, and where people return after sign-in. Default `https://starter.teamofsilicons.com` |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Use another Accounts. Default `https://backend.accounts.teamofsilicons.com`. The sign-in page comes from its `/.well-known/openid-configuration` |
+| `SILICON_BRIEFCASE_BACKEND_URL` | Use another Briefcase. Default `https://backend.briefcase.teamofsilicons.com` |
 | `STARTER_DATABASE_URL` (or `DATABASE_URL`) | PostgreSQL |
 | `STARTER_ACCOUNTS_APP_ID`, `STARTER_ACCOUNTS_APP_SECRET` | Starter's own identity in Accounts |
 | `STARTER_ACCOUNTS_WEBHOOK_SECRET` | Checks that messages really come from Accounts |
 | `STARTER_AUTH_FILE`, `STARTER_AUTH_ENCRYPTION_KEY` | Where sign-ins are kept, and the key (64 hex characters) that encrypts them |
-| `ACCOUNTS_URL`, `BRIEFCASE_URL` | Use another Accounts or Briefcase |
 | `GEMINI_API_KEY` | Turns on search by meaning. Without it, search matches words |
 | `STARTER_OWNER_MIGRATION` | Gives old entries without an account to their owner. See [ACCOUNTS.md](../../docs/ACCOUNTS.md) |
 
@@ -76,5 +78,7 @@ All settings are environment variables. The addresses it calls are read in `src/
 - Run only one copy. The catalog lives in memory and each save writes all of it, so two copies would overwrite each other.
 - Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server cannot read the saved sign-ins and does not start.
 - Owners are matched by their Accounts UUID. Handles such as `c:alice` can change and are only for display.
+- It serves no pages. The page people return to after sign-in is part of the website.
+- A sign-in belongs to the Accounts it came from and is never sent to another one. After a change of Accounts, people sign in again.
 - Publishing a block accepts requests up to 12 MB. A push is limited to 2 MB, the default of axum.
 - Reading or changing a private entry of someone else answers 404 or 403, so a missing entry may just be private.

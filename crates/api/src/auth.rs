@@ -60,6 +60,14 @@ struct Session {
     group: Option<String>,
     #[serde(default)]
     refresh_started: bool,
+    /// The Accounts server that issued these tokens. They are never sent to another.
+    #[serde(default)]
+    accounts: Option<String>,
+}
+impl Session {
+    fn issued_by(&self, accounts: &Accounts) -> bool {
+        same_accounts(self.accounts.as_deref(), accounts)
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct LoginReceipt {
@@ -75,6 +83,9 @@ struct LoginState {
     verifier: String,
     attempt: BrowserAttempt,
     receipt: Option<String>,
+    /// The Accounts server this sign-in began at; only it can finish it.
+    #[serde(default)]
+    accounts: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BrowserAttempt {
@@ -99,7 +110,15 @@ pub struct AuthState {
     key: [u8; 32],
     configuration_error: Option<String>,
     accounts: Arc<OnceCell<Accounts>>,
+    /// Each lets one browser upload skip the website, then is spent. Kept in memory: a
+    /// restart only makes the browser ask for another.
+    uploads: Arc<Mutex<HashMap<String, Upload>>>,
 }
+struct Upload {
+    session: String,
+    expires_at: i64,
+}
+pub const UPLOAD_SECONDS: i64 = 120;
 impl Default for AuthState {
     fn default() -> Self {
         Self {
@@ -108,6 +127,7 @@ impl Default for AuthState {
             key: Sha256::digest(random_secret().as_bytes()).into(),
             configuration_error: None,
             accounts: Default::default(),
+            uploads: Default::default(),
         }
     }
 }
@@ -294,7 +314,7 @@ impl AuthState {
         if identity_kind != "carbon" {
             return Err("Silicons sign in with an SLT from Silicon Accounts".into());
         }
-        self.accounts().await?;
+        let accounts = self.accounts().await?;
         let group = self.browser_group(existing, None).await?;
         let nonce = random_secret();
         let verifier = random_secret();
@@ -321,6 +341,7 @@ impl AuthState {
                     popup,
                     challenge,
                 },
+                accounts: Some(accounts.base_url.clone()),
             },
         );
         self.persist(&data)?;
@@ -356,6 +377,9 @@ impl AuthState {
             .filter(|s| s.group == hash(group) && s.expires_at > Utc::now().timestamp())
             .cloned()
             .ok_or("Login state expired or belongs to another browser")?;
+        if !same_accounts(state.accounts.as_deref(), &accounts) {
+            return Err("This sign-in began at another Silicon Accounts; begin a new one".into());
+        }
         let binding = format!("browser:{}:{}", hash(group), hash(nonce));
         if let Some(key) = &state.receipt {
             if let Some(code) = code
@@ -405,7 +429,7 @@ impl AuthState {
         if tokens.actor["kind"] != "carbon" {
             return Err("Hosted sign-in requires a Carbon account".into());
         }
-        self.finish_receipt(&mut data, &key, tokens, Some(hash(group)))
+        self.finish_receipt(&mut data, &key, tokens, Some(hash(group)), &accounts)
     }
     fn begin_receipt(&self, data: &mut Store, key: &str, binding: &str) {
         data.logins.insert(
@@ -424,6 +448,7 @@ impl AuthState {
         key: &str,
         tokens: SessionTokens,
         group: Option<String>,
+        accounts: &Accounts,
     ) -> Result<String, String> {
         let receipt = data.logins.get_mut(key).expect("login receipt");
         receipt.completed = true;
@@ -435,6 +460,7 @@ impl AuthState {
                 tokens,
                 group,
                 refresh_started: false,
+                accounts: Some(accounts.base_url.clone()),
             },
         );
         self.persist(data)?;
@@ -485,7 +511,7 @@ impl AuthState {
             }
         };
         let tokens = tokens_of(pair)?;
-        self.finish_receipt(&mut data, &key, tokens, group.map(hash))
+        self.finish_receipt(&mut data, &key, tokens, group.map(hash), &accounts)
     }
     pub async fn device_complete(
         &self,
@@ -521,7 +547,7 @@ impl AuthState {
         match accounts.device_complete(code).await {
             Ok(pair) => {
                 let tokens = tokens_of(pair).map_err(failure)?;
-                self.finish_receipt(&mut data, &receipt, tokens, None)
+                self.finish_receipt(&mut data, &receipt, tokens, None, &accounts)
                     .map_err(failure)
             }
             Err(error) => {
@@ -548,6 +574,10 @@ impl AuthState {
         if !row.tokens.valid() {
             data.sessions.remove(&key);
             self.persist(&data)?;
+            return Ok(None);
+        }
+        // Kept, not removed: it works again if this server returns to that Accounts.
+        if !row.issued_by(&accounts) {
             return Ok(None);
         }
         if row.refresh_started {
@@ -614,6 +644,29 @@ impl AuthState {
         self.persist(&data)?;
         Ok(Some(row.tokens))
     }
+    pub async fn permit_upload(&self, session: &str) -> String {
+        let permission = random_secret();
+        let now = Utc::now().timestamp();
+        let mut uploads = self.uploads.lock().await;
+        uploads.retain(|_, upload| upload.expires_at > now);
+        uploads.insert(
+            hash(&permission),
+            Upload {
+                session: session.into(),
+                expires_at: now + UPLOAD_SECONDS,
+            },
+        );
+        permission
+    }
+    /// The session that may make this one upload.
+    pub async fn spend_upload(&self, permission: &str) -> Option<String> {
+        self.uploads
+            .lock()
+            .await
+            .remove(&hash(permission))
+            .filter(|upload| upload.expires_at > Utc::now().timestamp())
+            .map(|upload| upload.session)
+    }
     pub async fn status(&self, id: Option<&str>) -> Result<Value, String> {
         Ok(match id {
             Some(id) => self
@@ -629,14 +682,19 @@ impl AuthState {
         group: Option<&str>,
         selected: Option<&str>,
     ) -> Result<Value, String> {
+        let Some(group) = group.map(hash) else {
+            return Ok(json!({"contexts":[]}));
+        };
+        let accounts = self.accounts().await?;
         let mut data = self.inner.lock().await;
         let _lock = self.file_lock().await?;
         self.reload(&mut data)?;
-        let group = group.map(hash);
         let mut rows: Vec<Value> = data
             .sessions
             .values()
-            .filter(|s| group.is_some() && s.group == group && s.tokens.valid())
+            .filter(|s| {
+                s.group.as_ref() == Some(&group) && s.tokens.valid() && s.issued_by(&accounts)
+            })
             .map(|s| {
                 let mut row = s.tokens.status();
                 row["selected"] = json!(selected.is_some_and(|id| id == s.secret));
@@ -670,14 +728,17 @@ impl AuthState {
         let Some(row) = data.sessions.get(&hash(id)) else {
             return Ok(false);
         };
-        self.accounts()
-            .await?
-            .revoke(&row.tokens.refresh_token)
-            .await?;
+        let accounts = self.accounts().await?;
+        if row.issued_by(&accounts) {
+            accounts.revoke(&row.tokens.refresh_token).await?;
+        }
         data.sessions.remove(&hash(id));
         self.persist(&data)?;
         Ok(true)
     }
+}
+fn same_accounts(saved: Option<&str>, accounts: &Accounts) -> bool {
+    saved.unwrap_or(crate::endpoints::ACCOUNTS_BACKEND) == accounts.base_url
 }
 fn receipt_session(data: &Store, key: &str, binding: &str) -> Result<String, String> {
     let receipt = data.logins.get(key).ok_or("Login attempt is unavailable")?;
@@ -752,4 +813,45 @@ pub(crate) fn valid_actor_id(kind: &str, id: &str) -> bool {
             && h.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_upload_permission_works_once_and_not_for_long() {
+        let auth = AuthState::default();
+        let permission = auth.permit_upload("session").await;
+        assert_eq!(auth.spend_upload("other").await, None);
+        assert_eq!(
+            auth.spend_upload(&permission).await.as_deref(),
+            Some("session")
+        );
+        assert_eq!(auth.spend_upload(&permission).await, None);
+        let late = auth.permit_upload("session").await;
+        auth.uploads
+            .lock()
+            .await
+            .get_mut(&hash(&late))
+            .unwrap()
+            .expires_at = 0;
+        assert_eq!(auth.spend_upload(&late).await, None);
+    }
+
+    #[test]
+    fn sign_ins_saved_before_the_address_change_are_still_ours() {
+        let old: Session = serde_json::from_value(json!({
+            "secret":"s","group":null,
+            "tokens":{"access_token":"a","refresh_token":"sar_r","access_expires_at":1,"expires_at":2,"actor":{},"context_id":"c"}
+        }))
+        .unwrap();
+        for (backend, ours) in [
+            ("https://backend.accounts.teamofsilicons.com", true),
+            ("https://backend.accounts.example", false),
+        ] {
+            let accounts = Accounts::for_test(backend);
+            assert_eq!(old.issued_by(&accounts), ours, "{backend}");
+        }
+    }
 }
