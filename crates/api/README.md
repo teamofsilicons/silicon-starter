@@ -68,10 +68,11 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 | --- | --- |
 | `STARTER_BIND` | Address and port to listen on. Default `0.0.0.0:8080` |
 | `SILICON_STARTER_URL` | The website's address: the only site allowed to call it from a browser, and where people return after sign-in. Default `https://starter.teamofsilicons.com` |
-| `SILICON_ACCOUNTS_BACKEND_URL` | Use another Accounts. Default `https://backend.accounts.teamofsilicons.com`. The sign-in page comes from its `/.well-known/openid-configuration` |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Use another Accounts. The former name `ACCOUNTS_URL` alone stops the server with an error. Default `https://backend.accounts.teamofsilicons.com`. The sign-in page comes from its `/.well-known/openid-configuration` |
 | `SILICON_BRIEFCASE_BACKEND_URL` | Use another Briefcase. Default `https://backend.briefcase.teamofsilicons.com` |
 | `STARTER_DATABASE_URL` (or `DATABASE_URL`) | PostgreSQL. Always needed |
 | `STARTER_DATABASE_CONNECTIONS` | Most database connections of one copy. Default 5 |
+| `STARTER_THREADS` | Threads for requests. Default 2 |
 | `STARTER_FILES_BUCKET` | The S3 bucket for files. Always needed. Access comes from the AWS SDK's normal chain |
 | `STARTER_FILES_PATH_STYLE` | `true` only for a test bucket on your own computer |
 | `STARTER_ACCOUNTS_APP_ID`, `STARTER_ACCOUNTS_APP_SECRET` | Starter's own identity in Accounts |

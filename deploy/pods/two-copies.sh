@@ -54,7 +54,7 @@ settings=(
   -e SILICON_ACCOUNTS_BACKEND_URL=http://127.0.0.1:9100 -e SILICON_BRIEFCASE_BACKEND_URL=http://127.0.0.1:9100
 )
 # shellcheck disable=SC2054 # the comma belongs to the option
-box=(--read-only --tmpfs /tmp:size=256m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --memory 512m)
+box=(--read-only --tmpfs /tmp:size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --memory 512m)
 
 # Each copy lives beside its own stand-in for Accounts and Briefcase, which holds their shared address.
 beside() {

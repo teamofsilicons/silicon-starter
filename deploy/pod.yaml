@@ -21,16 +21,17 @@ env:
   SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
   SILICON_BRIEFCASE_BACKEND_URL: Where Briefcase answers
   STARTER_DATABASE_CONNECTIONS: Most database connections of one copy, 5 without it
+  STARTER_THREADS: Threads for requests, 2 without it
 secrets:
   - STARTER_DATABASE_URL
   - STARTER_AUTH_ENCRYPTION_KEY       # the same value as on today's server, or everybody has to sign in again
   - STARTER_ACCOUNTS_APP_SECRET
   - STARTER_ACCOUNTS_WEBHOOK_SECRET
   - GEMINI_API_KEY
-optional: [GEMINI_API_KEY, STARTER_DATABASE_CONNECTIONS]
+optional: [GEMINI_API_KEY, STARTER_DATABASE_CONNECTIONS, STARTER_THREADS]
 calls: [accounts, briefcase]          # and Google's Gemini, for search by meaning
-size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi, tmp: 256Mi }
-scale: { min: 2, max: 6, cpu_percent: 70 }
+size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi, tmp: 64Mi }   # git unpacks a pushed bundle there: 3.2 MB at most, two at a time
+scale: { min: 1, max: 6, cpu_percent: 70 }
 max_request_mb: 12
 max_request_seconds: 120              # publishing to Briefcase takes several steps
 stop_seconds: 30
