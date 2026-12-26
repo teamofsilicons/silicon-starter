@@ -120,4 +120,6 @@ class Neighbour(BaseHTTPRequestHandler):
         self.answer(item, 200) if item else self.answer({"error": "not_found"}, 404)
 
 
+# By default only five connections may wait; the tests open many at once.
+ThreadingHTTPServer.request_queue_size = 128
 ThreadingHTTPServer(("127.0.0.1", 9100), Neighbour).serve_forever()
