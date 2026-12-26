@@ -41,7 +41,7 @@ docker run -d --name "$id-test" --network "$id" python:3-alpine sleep 3600 >/dev
   git bundle create -q "$work/garden.bundle" HEAD main && git rev-parse HEAD >"$work/garden.commit"
 )
 docker exec "$id-test" mkdir /work
-for file in "$work"/garden.{bundle,commit} deploy/pods/two-copies/check.py; do docker cp -q "$file" "$id-test:/work/"; done
+for file in "$work"/garden.{bundle,commit} deploy/pods/two-copies/{check,calls}.py crates/api/src/lib.rs; do docker cp -q "$file" "$id-test:/work/"; done
 check() { docker exec "$id-test" python /work/check.py "$@"; }
 
 settings=(
@@ -108,4 +108,6 @@ docker unpause "$id-postgres" >/dev/null
 check health 200
 if docker logs "$id-copy-1" 2>&1 | grep -v '^{' | head -n 5 | grep .; then echo "a log line is not JSON"; exit 1; fi
 if docker logs "$id-copy-1" 2>&1 | grep -E 'sat_|sar_|slt_|sac_|sap_'; then echo "a token is in the log"; exit 1; fi
+echo "Every call of the API, half of them on each copy"
+docker exec "$id-test" python /work/calls.py
 echo "All points pass."

@@ -255,4 +255,5 @@ def health(expected):
         time.sleep(0.3)
 
 
-globals()[sys.argv[1]](*sys.argv[2:])
+if __name__ == "__main__":
+    globals()[sys.argv[1]](*sys.argv[2:])

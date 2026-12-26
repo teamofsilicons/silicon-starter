@@ -20,7 +20,8 @@ It is not live yet. The live server is still the one in [`deploy/ec2`](../ec2/RE
 | File | What it does |
 | --- | --- |
 | `two-copies.sh` | Builds the image, starts two copies and checks that they work as one |
-| `two-copies/check.py` | The questions it asks |
+| `two-copies/check.py` | What it checks: sharing, stopping, starting again |
+| `two-copies/calls.py` | Every call of the API: the normal case, without sign-in, with somebody else's sign-in, and with wrong input |
 | `two-copies/neighbours.py` | Stands in for Accounts and Briefcase, so the test needs no sign-in |
 | `test.sh` | Runs `cargo test` with a Postgres of its own |
 
@@ -64,4 +65,6 @@ You can run it as often as you like before the new server starts for the first t
 - Keep `STARTER_AUTH_ENCRYPTION_KEY` the same as on the former server. With another one, nobody's sign-in can be read.
 - Times are saved as text. Postgres keeps six digits after the second, Starter shows up to nine.
 - Files in the bucket are named by their checksum and never deleted, also when a newer bundle replaces them.
+- A new API call without a case in `calls.py` makes the test fail. That is on purpose.
+- `git` unpacks a bundle in `/tmp`: 3.2 MB for the largest one a push allows, for two requests at a time.
 - In the test, each copy has its own stand-in for Accounts, because the server speaks plain HTTP only to its own computer.

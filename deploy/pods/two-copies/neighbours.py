@@ -79,8 +79,12 @@ class Neighbour(BaseHTTPRequestHandler):
         body = json.loads(self.body() or b"{}")
         if self.path == "/v1/oauth/token":
             # The name of the account is part of the made-up token: slt_alice_anything
-            token = body.get("slt") or body.get("code") or body.get("refresh_token") or ""
+            token = body.get("slt") or body.get("code") or body.get("device_code") or body.get("refresh_token") or ""
+            if "refused" in token:
+                return self.answer({"error": "invalid_grant", "error_description": "Not a valid token"}, 400)
             return self.answer(pair(token.split("_")[1]))
+        if self.path == "/v1/device/authorize":
+            return self.answer({"device_code": "sad_dave_1", "user_code": "ABCD-EFGH", "interval": 1, "expires_in": 600})
         if self.path == "/v1/oauth/introspect":
             _, name, expiry = body["token"].split("_")
             who = account(name)
