@@ -76,7 +76,8 @@ settings=(
 box=(--read-only --tmpfs /tmp:size=64m,mode=1777)
 
 beside() {
-  docker create --name "$id-beside-$1" --network "$id" --network-alias "copy-$1" python:3-alpine python /neighbours.py >/dev/null
+  # The former server accepts only Briefcase's contract 4.
+  docker create --name "$id-beside-$1" -e BRIEFCASE_CONTRACT=4.1.0 --network "$id" --network-alias "copy-$1" python:3-alpine python /neighbours.py >/dev/null
   docker cp -q deploy/pods/two-copies/neighbours.py "$id-beside-$1:/neighbours.py"
   docker start "$id-beside-$1" >/dev/null
 }

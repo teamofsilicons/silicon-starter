@@ -540,21 +540,21 @@ fn validate_status(value: &Value, operation: Uuid, expected: Option<Uuid>) -> Re
     }
     Ok(id)
 }
-/// Contract 4 is the Silicon Accounts receiver. Briefcase keeps every operation
-/// revision across a minor release (4.1.0 only retired telemetry), so any 4.x
-/// serves; the operations Starter calls are still matched exactly.
+/// Contract 4 brought the Silicon Accounts receiver. From there on the number of the whole contract
+/// says nothing about Starter's calls: Briefcase gives an operation a new revision whenever a caller
+/// could notice a change in it, so each operation that Starter calls is matched exactly.
 fn verify_contract(value: &Value) -> Result<()> {
-    let contract_4 = value["contract_version"].as_str().is_some_and(|v| {
-        let parts: Vec<_> = v.split('.').collect();
-        parts.len() == 3
-            && parts[0] == "4"
-            && parts
-                .iter()
-                .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    let number = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| part.parse::<u32>().ok())
+            .flatten()
+    };
+    let since_4 = value["contract_version"].as_str().is_some_and(|v| {
+        let parts: Option<Vec<_>> = v.split('.').map(number).collect();
+        parts.is_some_and(|parts| parts.len() == 3 && parts[0] >= 4)
     });
-    if value["service"] != "silicon-briefcase"
-        || value["selected_api_version"] != "v1"
-        || !contract_4
+    if value["service"] != "silicon-briefcase" || value["selected_api_version"] != "v1" || !since_4
     {
         return Err(Error::unavailable(
             "Briefcase requires the Silicon Accounts receiver rollout",
@@ -696,7 +696,7 @@ async fn read_json(mut response: Response) -> Result<Value> {
 mod contract_tests {
     use super::*;
 
-    // The publication operations as Briefcase 4.1.0 serves them, plus the
+    // The publication operations as Briefcase 4.1.0 to 5.5.0 serve them, plus the
     // retired telemetry relay it still lists for 4.0 clients.
     fn served(contract: &str) -> Value {
         json!({
@@ -725,22 +725,22 @@ mod contract_tests {
     }
 
     #[test]
-    fn any_contract_4_release_is_accepted() {
-        for contract in ["4.0.0", "4.1.0", "4.12.3"] {
+    fn every_contract_since_4_is_accepted() {
+        for contract in ["4.0.0", "4.1.0", "4.12.3", "5.0.0", "5.5.0", "40.0.0"] {
             assert!(verify_contract(&served(contract)).is_ok(), "{contract}");
         }
     }
 
     #[test]
-    fn other_majors_and_malformed_contracts_are_refused() {
+    fn older_and_malformed_contracts_are_refused() {
         for contract in [
             "3.0.0",
-            "5.0.0",
-            "40.0.0",
-            "4",
+            "3.9.9",
+            "5",
             "4.1",
             "4.1.0.0",
             "4..0",
+            "+5.5.0",
             "4.1.0-rc.1",
         ] {
             assert_eq!(
@@ -761,8 +761,8 @@ mod contract_tests {
     }
 
     #[test]
-    fn a_minor_release_must_keep_every_publication_operation() {
-        let mut changed = served("4.1.0");
+    fn a_later_release_must_keep_every_publication_operation() {
+        let mut changed = served("5.5.0");
         changed["operations"][1]["version"] = json!("3.1.0");
         assert_eq!(
             refusal(&changed),
