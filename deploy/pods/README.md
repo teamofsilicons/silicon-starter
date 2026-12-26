@@ -23,6 +23,7 @@ It is not live yet. The live server is still the one in [`deploy/ec2`](../ec2/RE
 | `two-copies/check.py` | What it checks: sharing, stopping, starting again |
 | `two-copies/calls.py` | Every call of the API: the normal case, without sign-in, with somebody else's sign-in, and with wrong input |
 | `two-copies/neighbours.py` | Stands in for Accounts and Briefcase, so the test needs no sign-in |
+| `old-and-new.sh` | Gives the former server and the new one the same made-up data, moves it, and compares every answer byte for byte |
 | `test.sh` | Runs `cargo test` with a Postgres of its own |
 
 ## Run it on your computer
@@ -31,10 +32,11 @@ You need Docker and git. From the top folder of the repo:
 
 ```sh
 deploy/pods/two-copies.sh
+deploy/pods/old-and-new.sh
 deploy/pods/test.sh -p silicon-starter-api --locked
 ```
 
-Both remove everything they started. On GitHub, [`pod.yml`](../../.github/workflows/pod.yml) runs both for every push to `next/pods`.
+All three remove everything they started. On GitHub, [`pod.yml`](../../.github/workflows/pod.yml) runs them for every push to `next/pods`.
 
 ## What the test leaves out
 
