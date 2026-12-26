@@ -35,6 +35,8 @@ npm run build
 
 `npm test` needs Node 22.6 or newer.
 
+GitHub runs the last three on every pull request, with an API address that does not answer. The build has to pass then too, so that it never depends on the live API.
+
 ## Settings and addresses
 
 The API's address is in `src/backend.ts`.

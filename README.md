@@ -94,6 +94,25 @@ Answers and generated baselines stay in private, Git-ignored `.starterbase/.stat
 
 See the [guide for authors](starter_template/GUIDE.md) and the [variable catalog](starter_template/variables.yaml).
 
+## Tests
+
+GitHub runs [these tests](.github/workflows/check.yml) on every pull request and on every push to `main`. They need no secrets and never call the live API.
+
+| Job | What it checks |
+| --- | --- |
+| Rust | Formatting, Clippy and all Rust tests |
+| Website | Types, tests and the build, with an API address that does not answer |
+| Sample | Builds `starter`, makes silicons from [starter_template](starter_template/GUIDE.md) and lets Stemcell check them. It also proves that the tests which the sample brings along pass and fail when they should |
+
+The sample's tests use released versions of `starter` and Stemcell. After a release, change the version and checksum in `starter_template/.starterbase/tests/get-tools.sh`.
+
+To run the Sample job yourself, with `silicon` installed:
+
+```sh
+cargo build -p starter
+bash scripts/check-sample.sh target/debug/starter
+```
+
 ## Local development
 
 ```sh
