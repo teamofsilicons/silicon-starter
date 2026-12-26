@@ -298,7 +298,7 @@ fn comment(starter: &str, id: u8, parent: Option<u8>, body: &str, time: &str) ->
         starter_id: starter.into(),
         parent_id: parent.map(|id| format!("comment-{id}")),
         author: "c:alice".into(),
-        author_uuid: if id % 2 == 0 {
+        author_uuid: if id.is_multiple_of(2) {
             ALICE.into()
         } else {
             String::new()
