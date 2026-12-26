@@ -85,6 +85,7 @@ compile() {
     return
   }
   cp "$work/silicon.yaml" "$2/silicon.yaml"
+  echo "Stemcell checks $1:"
   (cd "$2" && silicon compile silicon.yaml) || problem "Stemcell does not accept $1."
 }
 
@@ -94,7 +95,7 @@ make() {
   shift
   folder=$(mktemp -d "$work/made.XXXXXX")
   cp -R "$project/.starterbase" "$folder/"
-  if (cd "$folder" && starter seed --defaults "$@" </dev/null); then
+  if (cd "$folder" && starter seed --defaults "$@" </dev/null >/dev/null); then
     compile "the silicon.yaml made with $name" "$folder"
   else
     problem "The recipe does not work with $name."
