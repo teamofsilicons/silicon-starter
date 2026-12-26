@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Proves that any copy of the API can stop at any moment and nobody loses anything.
 # Builds the image, starts Postgres, a test bucket and two copies with a read-only disk, and removes all of it again.
-# Needs Docker and git. IMAGE=name uses an image that is there already.
+# Needs Docker and git. IMAGE=name uses an image that is there already, POSTGRES=image another Postgres.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -25,7 +25,7 @@ if [ -z "${IMAGE:-}" ]; then
 fi
 
 docker network create "$id" >/dev/null
-docker run -d --name "$id-postgres" --network "$id" --network-alias postgres -e POSTGRES_PASSWORD=test postgres:17-alpine >/dev/null
+docker run -d --name "$id-postgres" --network "$id" --network-alias postgres -e POSTGRES_PASSWORD=test "${POSTGRES:-postgres:18-alpine}" >/dev/null
 docker run -d --name "$id-files" --network "$id" --network-alias files \
   -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=starter-files -e initialBuckets=starter-files adobe/s3mock >/dev/null
 docker run -d --name "$id-test" --network "$id" python:3-alpine sleep 3600 >/dev/null
