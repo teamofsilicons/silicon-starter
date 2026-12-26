@@ -118,7 +118,7 @@ impl Place {
 
     fn starter(&self, args: &[&str]) -> std::result::Result<String, String> {
         let output = Command::new(env!("CARGO_BIN_EXE_starter"))
-            .args(["--api", &self.api])
+            .args(["--starter-backend-url", &self.api])
             .args(args)
             .current_dir(self.project())
             .env("SILICON_HOME", self.folder.join("home"))
