@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pod-${{ github.ref }}
+  group: pod-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:
