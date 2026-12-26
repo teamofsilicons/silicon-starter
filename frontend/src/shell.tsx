@@ -43,7 +43,8 @@ function Account() {
   </details>;
 }
 
-export function Shell({ children }: { children: ReactNode }) {
+/** The other sites' addresses come from the server, which reads them from its settings. */
+export function Shell({ apps, accounts, children }: { apps: string; accounts?: string; children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
   const { error, retry, popupPending, cancelPopup } = useSession();
@@ -70,7 +71,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="nav-more">{item('/new', 'plus', 'Publish')}{item('/docs', 'book', 'Documentation')}</div>
       </nav>
       <div className="sidebar-account"><Account /></div>
-      <div className="sidebar-links"><a className="chip" href={github}>GitHub</a><a className="chip" href="https://apps.teamofsilicons.com/apps/starter">Apps</a><a className="chip" href="https://accounts.teamofsilicons.com">Accounts</a></div>
+      <div className="sidebar-links"><a className="chip" href={github}>GitHub</a><a className="chip" href={apps}>Apps</a>{accounts && <a className="chip" href={accounts}>Accounts</a>}</div>
     </aside>
     <main id="main-content" className="panel" tabIndex={-1}>
       {popupPending && <div className="notice banner" role="status"><p>Complete sign-in in the Silicon Accounts window.</p><Button onClick={cancelPopup}>Cancel sign-in</Button></div>}

@@ -5,7 +5,7 @@ export function loginDestination(attempt: Attempt): string {
   const url = new URL(attempt.login_url), accounts = new URL(attempt.accounts_origin);
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(accounts.hostname);
   if (typeof attempt.attempt_id !== 'string' || !attempt.attempt_id || accounts.origin !== attempt.accounts_origin || url.origin !== accounts.origin || url.username || url.password ||
-    (url.protocol !== 'https:' && !(local && url.protocol === 'http:')) || url.pathname !== '/authorize') {
+    (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) {
     throw new Error('Silicon Accounts returned an invalid login destination. Please try again.');
   }
   return url.href;

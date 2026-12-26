@@ -15,6 +15,7 @@ use std::{
 };
 
 mod blocks;
+mod endpoints;
 mod publication;
 mod session;
 mod templates;
@@ -26,13 +27,18 @@ mod templates;
     about = "A shared registry of starters (s.), genes (g.), ISIs (i.) and functions (f.). Use --help to explore the command tree."
 )]
 struct Cli {
-    #[arg(
-        long,
-        global = true,
-        env = "STARTER_API_URL",
-        default_value = "https://backend.starter.teamofsilicons.com"
-    )]
-    api: String,
+    /// Starter's server, instead of the saved or default one [env: SILICON_STARTER_BACKEND_URL]
+    #[arg(long, global = true, value_name = "URL")]
+    starter_backend_url: Option<String>,
+    /// Starter's website, for the links printed here [env: SILICON_STARTER_URL]
+    #[arg(long, global = true, value_name = "URL")]
+    starter_url: Option<String>,
+    /// Silicon Accounts' website, for the links printed here [env: SILICON_ACCOUNTS_URL]
+    #[arg(long, global = true, value_name = "URL")]
+    accounts_url: Option<String>,
+    /// Silicon Apps' website, for the links printed here [env: SILICON_APPS_URL]
+    #[arg(long, global = true, value_name = "URL")]
+    apps_url: Option<String>,
     /// Independent saved Carbon or Silicon account profile.
     #[arg(
         long,
@@ -49,6 +55,11 @@ enum Command {
     Accounts {
         #[arg(long)]
         json: bool,
+    },
+    /// Show or save the addresses this CLI uses.
+    Config {
+        #[command(subcommand)]
+        command: Option<ConfigCommand>,
     },
     Login {
         token: Option<String>,
@@ -176,6 +187,15 @@ enum ContextCommand {
     Bind,
 }
 #[derive(Subcommand)]
+enum ConfigCommand {
+    /// Every address, its value now, and what set it.
+    List,
+    /// Save an address, such as starter-backend-url.
+    Set { name: String, value: String },
+    /// Forget a saved address.
+    Unset { name: String },
+}
+#[derive(Subcommand)]
 enum LoginCommand {
     Status {
         #[arg(long)]
@@ -192,9 +212,13 @@ enum CommitCommand {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut c = Cli::parse();
-    let selection = session::Selection::new(&c.api, &c.profile)?;
-    c.api = selection.api.clone();
+    let c = Cli::parse();
+    // Before any address is read, so a wrong saved one can be put right.
+    if let Command::Config { command } = &c.command {
+        return config(command.as_ref());
+    }
+    let api = endpoints::STARTER_BACKEND.resolve(c.starter_backend_url.as_deref())?;
+    let selection = session::Selection::new(&api, &c.profile)?;
     let ignore_saved = matches!(
         &c.command,
         Command::Login { command: None, .. }
@@ -213,16 +237,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     session::configure(selection, ignore_saved)?;
     match c.command {
-        Command::Accounts { json: true } => println!(
-            "{}",
-            serde_json::to_string_pretty(
-                &json!({"app_id":"starter","base_url":c.api,"docs":"https://starter.teamofsilicons.com/docs","source":"https://github.com/teamofsilicons/silicon-starter","package":"https://crates.io/crates/silicon-starter-core","accounts_url":"https://accounts.teamofsilicons.com","apps_url":"https://apps.teamofsilicons.com/apps/starter"})
-            )?
-        ),
-        Command::Accounts { json: false } => println!(
-            "starter\nAPI: {}\nDocs: https://starter.teamofsilicons.com/docs",
-            c.api
-        ),
+        Command::Accounts { json } => {
+            let docs = endpoints::STARTER_PAGES.resolve(c.starter_url.as_deref())? + "/docs";
+            if json {
+                let accounts = endpoints::ACCOUNTS_PAGES.resolve(c.accounts_url.as_deref())?;
+                let apps = endpoints::APPS_PAGES.resolve(c.apps_url.as_deref())? + "/apps/starter";
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({"app_id":"starter","base_url":api,"docs":docs,"source":"https://github.com/teamofsilicons/silicon-starter","package":"https://crates.io/crates/silicon-starter-core","accounts_url":accounts,"apps_url":apps})
+                    )?
+                );
+            } else {
+                println!("starter\nAPI: {api}\nDocs: {docs}");
+            }
+        }
+        Command::Config { .. } => unreachable!("handled before any address is read"),
         Command::Login {
             token,
             slt,
@@ -261,7 +291,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Logout => session::logout().await?,
         Command::Context { command } => checkout_context(command)?,
         Command::Init => init()?,
-        Command::New { visibility, id } => new_starter(&c.api, &visibility, &id).await?,
+        Command::New { visibility, id } => new_starter(&api, &visibility, &id).await?,
         Command::Commit {
             message: Some(m),
             command: None,
@@ -276,15 +306,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Commit { .. } => {
             return Err("usage: starter commit \"message\" | starter commit history".into());
         }
-        Command::Push { id } => push(&c.api, id.as_deref()).await?,
+        Command::Push { id } => push(&api, id.as_deref()).await?,
         Command::Pull { id, dir, seed } => {
-            pull(&c.api, id.as_deref(), false, dir.as_deref(), &seed).await?
+            pull(&api, id.as_deref(), false, dir.as_deref(), &seed).await?
         }
         Command::Download { id, dir, seed } => {
             if blocks::is_block(&id) {
-                blocks::download(&c.api, &id, dir.as_deref()).await?
+                blocks::download(&api, &id, dir.as_deref()).await?
             } else {
-                pull(&c.api, Some(&id), true, dir.as_deref(), &seed).await?
+                pull(&api, Some(&id), true, dir.as_deref(), &seed).await?
             }
         }
         Command::Seed { options, check } => templates::seed(&options, check)?,
@@ -296,11 +326,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             if selector.as_deref() == Some("history") {
                 if let Some(id) = version {
-                    blocks::history(&c.api, &id).await?;
+                    blocks::history(&api, &id).await?;
                 } else {
                     let b = local::load_binding(".")?;
                     request(
-                        &c.api,
+                        &api,
                         &format!("/api/v1/starters/{}/versions", b.id),
                         Method::GET,
                         None,
@@ -309,7 +339,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             } else if selector.as_deref().is_some_and(blocks::is_block) {
                 blocks::publish(
-                    &c.api,
+                    &api,
                     selector.as_deref().unwrap(),
                     version.as_deref(),
                     &block,
@@ -324,21 +354,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             }
         }
-        Command::Update { mode } => update(&c.api, &mode).await?,
+        Command::Update { mode } => update(&api, &mode).await?,
         Command::Revert { target } => revert(&target)?,
         Command::History { kind } => match kind.as_deref().unwrap_or("commit") {
             "commit" => println!("{}", local::commit_history(local::repo_root()?, 100)?),
             "publish" => {
                 let b = local::load_binding(".")?;
                 request(
-                    &c.api,
+                    &api,
                     &format!("/api/v1/starters/{}/versions", b.id),
                     Method::GET,
                     None,
                 )
                 .await?
             }
-            id if blocks::is_block(id) => blocks::history(&c.api, id).await?,
+            id if blocks::is_block(id) => blocks::history(&api, id).await?,
             x => {
                 return Err(format!(
                     "unknown history kind `{x}`; expected commit, publish, or a block ID"
@@ -348,7 +378,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         Command::Search { q } => {
             request(
-                &c.api,
+                &api,
                 &format!("/api/v1/search?q={}", encode(&q)),
                 Method::GET,
                 None,
@@ -358,14 +388,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Show { id } => {
             if blocks::is_block(&id) {
                 silicon_starter_core::blocks::parse_id(&id)?;
-                request(&c.api, &format!("/api/v1/blocks/{id}"), Method::GET, None).await?
+                request(&api, &format!("/api/v1/blocks/{id}"), Method::GET, None).await?
             } else {
-                request(&c.api, &format!("/api/v1/starters/{id}"), Method::GET, None).await?
+                request(&api, &format!("/api/v1/starters/{id}"), Method::GET, None).await?
             }
         }
         Command::Star { id } => {
             authed_request(
-                &c.api,
+                &api,
                 &format!("/api/v1/starters/{id}/star"),
                 Method::POST,
                 None,
@@ -374,7 +404,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Fork { id } => {
             authed_request(
-                &c.api,
+                &api,
                 &format!("/api/v1/starters/{id}/fork"),
                 Method::POST,
                 None,
@@ -383,7 +413,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Discussions { id } => {
             request(
-                &c.api,
+                &api,
                 &format!("/api/v1/starters/{id}/discussions"),
                 Method::GET,
                 None,
@@ -392,7 +422,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Discuss { id, body, parent } => {
             authed_request(
-                &c.api,
+                &api,
                 &format!("/api/v1/starters/{id}/discussions"),
                 Method::POST,
                 Some(json!({"body":body,"parent_id":parent})),
@@ -400,11 +430,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?
         }
         Command::Report { body, pr } => report(&body, pr.as_deref())?,
-        Command::Daemon { once, background } => daemon(&c.api, once, background).await?,
+        Command::Daemon { once, background } => daemon(&api, once, background).await?,
         Command::Webhook { url, secret } => webhook(&url, secret.as_deref())?,
         Command::Unhook => unhook()?,
-        Command::List => request(&c.api, "/api/v1/starters", Method::GET, None).await?,
+        Command::List => request(&api, "/api/v1/starters", Method::GET, None).await?,
     }
+    Ok(())
+}
+fn config(command: Option<&ConfigCommand>) -> session::Result<()> {
+    match command {
+        None | Some(ConfigCommand::List) => {}
+        Some(ConfigCommand::Set { name, value }) => endpoints::set(name, value)?,
+        Some(ConfigCommand::Unset { name }) => endpoints::unset(name)?,
+    }
+    println!("{}", serde_json::to_string_pretty(&endpoints::list()?)?);
     Ok(())
 }
 fn checkout_context(command: ContextCommand) -> session::Result<()> {
@@ -412,7 +451,10 @@ fn checkout_context(command: ContextCommand) -> session::Result<()> {
     let mut binding = local::load_binding(&root)?;
     if matches!(command, ContextCommand::Bind) {
         if session::normalize_api(&binding.api)? != session::current()?.selection.api {
-            return Err("use the checkout's original --api before binding its account".into());
+            return Err(
+                "use the checkout's original --starter-backend-url before binding its account"
+                    .into(),
+            );
         }
         session::current()?.check_current()?;
         binding.auth_context = Some(session::current()?.binding());
@@ -828,7 +870,7 @@ fn start_daemon(api: &str) -> Result<(), Box<dyn std::error::Error>> {
         .open(directory.join("daemon.log"))?;
     let mut command = Process::new(std::env::current_exe()?);
     command
-        .args(["--api", api, "daemon", "--background"])
+        .args(["--starter-backend-url", api, "daemon", "--background"])
         .current_dir(&directory)
         .stdin(std::process::Stdio::null())
         .stdout(log.try_clone()?)
@@ -877,7 +919,14 @@ async fn daemon(api: &str, once: bool, background: bool) -> Result<(), Box<dyn s
             let result = std::env::current_exe().and_then(|exe| {
                 Process::new(exe)
                     .current_dir(&entry.path)
-                    .args(["--api", &binding.api, "--profile", profile, "update", "now"])
+                    .args([
+                        "--starter-backend-url",
+                        &binding.api,
+                        "--profile",
+                        profile,
+                        "update",
+                        "now",
+                    ])
                     .stdin(std::process::Stdio::null())
                     .status()
             });

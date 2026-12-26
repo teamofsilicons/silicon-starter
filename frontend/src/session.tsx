@@ -7,6 +7,8 @@ import { popupLogin } from './popup';
 import { Button, Input } from './ui';
 
 type SessionState = {
+  /** Starter's server, for uploads too large to pass through this site. */
+  backend: string;
   session: Session; ready: boolean; checking: boolean; busy: boolean; contexts: SavedContext[]; error: string; popupPending: boolean;
   login: () => void; logout: () => void; retry: () => void; cancelPopup: () => void; selectContext: (id: string) => void;
 };
@@ -17,7 +19,7 @@ export function useSession() {
   return value;
 }
 
-export function SessionProvider({ children }: { children: ReactNode }) {
+export function SessionProvider({ backend, children }: { backend: string; children: ReactNode }) {
   const [session, setSession] = useState<Session>({ authenticated: false });
   const [checking, setChecking] = useState(true);
   const [ready, setReady] = useState(false);
@@ -102,11 +104,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     catch (error) { setError(message(error)); setSwitching(false); }
   }, [switching]);
   const value = useMemo<SessionState>(() => ({
-    session, ready, checking, contexts, error, popupPending, login, retry, busy: switching || popupPending,
+    backend, session, ready, checking, contexts, error, popupPending, login, retry, busy: switching || popupPending,
     cancelPopup: () => popup.current?.(),
     logout: () => void leave(() => api('/auth/logout', { method: 'POST' }), '/'),
     selectContext: id => { if (id !== session.context_id && !popupPending) void leave(() => api('/auth/context', { method: 'POST', body: JSON.stringify({ context_id: id }) }), '/explore'); },
-  }), [session, ready, checking, contexts, error, popupPending, login, retry, switching, leave]);
+  }), [backend, session, ready, checking, contexts, error, popupPending, login, retry, switching, leave]);
 
   return <Context value={value}>
     {children}

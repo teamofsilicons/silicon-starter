@@ -7,6 +7,7 @@ use std::time::Duration;
 pub struct Accounts {
     http: Client,
     pub app_id: String,
+    /// Names the Accounts that issued a sign-in; its tokens go to no other.
     pub base_url: String,
     secret: String,
 }
@@ -27,9 +28,7 @@ impl From<Error> for String {
 }
 impl Accounts {
     pub async fn from_env() -> Result<Self, String> {
-        let base_url = std::env::var("ACCOUNTS_URL")
-            .unwrap_or_else(|_| "https://accounts.teamofsilicons.com".into());
-        validate_url(&base_url)?;
+        let base_url = crate::endpoints::accounts_backend()?;
         let app_id = std::env::var("STARTER_ACCOUNTS_APP_ID")
             .or_else(|_| std::env::var("ACCOUNTS_APP_ID"))
             .unwrap_or_else(|_| "starter".into());
@@ -48,9 +47,43 @@ impl Accounts {
                 .build()
                 .map_err(|_| "Cannot initialize Silicon Accounts")?,
             app_id,
-            base_url: base_url.trim_end_matches('/').into(),
+            base_url,
             secret,
         })
+    }
+    #[cfg(test)]
+    pub fn for_test(base_url: &str) -> Self {
+        Self {
+            http: Client::new(),
+            app_id: "starter".into(),
+            base_url: base_url.into(),
+            secret: "test".into(),
+        }
+    }
+    /// The page where people sign in. Accounts names it, so whoever runs their own
+    /// Accounts only sets its backend address.
+    pub async fn sign_in_page(&self) -> Result<url::Url, String> {
+        let unavailable = "Silicon Accounts did not name its sign-in page";
+        let configuration: Value = self
+            .http
+            .get(format!(
+                "{}/.well-known/openid-configuration",
+                self.base_url
+            ))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| "Silicon Accounts could not be reached")?
+            .error_for_status()
+            .map_err(|_| unavailable)?
+            .json()
+            .await
+            .map_err(|_| unavailable)?;
+        let page = configuration["authorization_endpoint"]
+            .as_str()
+            .ok_or(unavailable)?;
+        crate::endpoints::validate_url(page)?;
+        url::Url::parse(page).map_err(|_| unavailable.into())
     }
     async fn post(&self, path: &str, body: &Value, key: Option<&str>) -> Result<Value, Error> {
         let mut request = self
@@ -138,18 +171,4 @@ impl Accounts {
     pub async fn user_proof(&self, subject: &str, scope: &str) -> Result<Value, Error> {
         self.post("/v1/proofs/user-verification", &json!({"subject_token":subject,"receiving_app":"briefcase","scopes":[scope],"access_ttl_seconds":120}), Some(&uuid::Uuid::new_v4().to_string())).await
     }
-}
-pub fn validate_url(value: &str) -> Result<(), String> {
-    let url = url::Url::parse(value).map_err(|_| "Invalid service URL")?;
-    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-    if (url.scheme() != "https" && !(url.scheme() == "http" && local))
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err("Service URLs require HTTPS, or HTTP on loopback".into());
-    }
-    Ok(())
 }

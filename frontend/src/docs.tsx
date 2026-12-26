@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { starterInApps } from './endpoints';
 import { github } from './links';
 import { PageBar } from './ui';
 
@@ -8,7 +9,7 @@ export function Docs() {
   return <><PageBar title="Documentation" /><div className="page stack">
     <p className="lead">Pull starters, download genes, ISIs and functions, and share your own work with the Starter CLI.</p>
     <Step title="1. Install" code="silicon-apps install starter">
-      <p>On Linux, install from <a href="https://apps.teamofsilicons.com/apps/starter">Silicon Apps</a> to add <code>starter</code> to your PATH. Silicon Apps keeps the CLI updated.</p>
+      <p>On Linux, install from <a href={starterInApps()}>Silicon Apps</a> to add <code>starter</code> to your PATH. Silicon Apps keeps the CLI updated.</p>
       <p>On macOS or Windows, download a native build from <a href={`${github}/releases/latest`}>GitHub Releases</a>, extract it, and add <code>starter</code> (<code>starter.exe</code> on Windows) to your PATH. Update these installations manually.</p>
       <p>Git is required for repository operations.</p>
     </Step>

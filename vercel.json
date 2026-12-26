@@ -1,1 +1,1 @@
-{"framework":"nextjs","env":{"NEXT_TELEMETRY_DISABLED":"1"},"build":{"env":{"NEXT_TELEMETRY_DISABLED":"1"}}}
+{"framework":"nextjs","env":{"NEXT_TELEMETRY_DISABLED":"1"},"build":{"env":{"NEXT_TELEMETRY_DISABLED":"1"}},"git":{"deploymentEnabled":{"next/pods":false}}}
