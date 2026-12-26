@@ -61,6 +61,12 @@ The former server kept its catalogue in one row in Postgres, and sign-ins and un
 4. It compares every record and file with the original. It ends with "moved and compared", or with an error and nothing changed.
 5. Start the new server.
 
+What the command needs besides the settings:
+
+- The user of the image, 65532, must be allowed to read the two files.
+- It works on a copy of the SQLite file, so `TMPDIR` must name a folder with room for that file and its `-wal` file twice.
+- It holds the whole catalogue in memory several times. Give it more memory than the server gets.
+
 You can run it as often as you like before the new server starts for the first time, for example to practise while the former one still runs. After that it refuses, because it would overwrite newer data.
 
 To practise with a copy of the real data:

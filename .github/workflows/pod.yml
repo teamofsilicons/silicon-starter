@@ -29,6 +29,10 @@ concurrency:
 env:
   RUSTUP_TOOLCHAIN: 1.101.0
 
+defaults:
+  run:
+    shell: bash   # a step also fails when the command before a `|` fails
+
 jobs:
   rust:
     name: Rust tests
@@ -44,9 +48,12 @@ jobs:
         with:
           cache-on-failure: true
       - run: cargo fmt --all --check
-      - run: cargo clippy -p silicon-starter-api --all-targets --locked -- -D warnings
-      - run: deploy/pods/rust-tests.sh -p silicon-starter-api --locked
+      - run: cargo clippy -p silicon-starter-api --all-targets --locked -- -D warnings 2>&1 | tee "$RUNNER_TEMP/clippy.log"
+      - run: deploy/pods/rust-tests.sh -p silicon-starter-api --locked 2>&1 | tee "$RUNNER_TEMP/tests.log"
         if: ${{ !cancelled() }}   # one run shows all problems
+      - name: Show the errors on the page of this run
+        if: failure()
+        run: .github/show-errors.sh
 
   image:
     name: The finished image
@@ -56,6 +63,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: docker build -t starter .
+      - run: docker build --progress plain -t starter . 2>&1 | tee "$RUNNER_TEMP/build.log"
       - run: docker image inspect starter --format '{{.Size}} bytes'
-      - run: deploy/pods/test.sh starter
+      - run: deploy/pods/test.sh starter 2>&1 | tee "$RUNNER_TEMP/image.log"
+      - name: Show the errors on the page of this run
+        if: failure()
+        run: .github/show-errors.sh
