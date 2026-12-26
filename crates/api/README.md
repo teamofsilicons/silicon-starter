@@ -8,15 +8,17 @@ The backend of Silicon Starter: the registry of starters, genes, ISIs and functi
 
 ## How it works
 
-1. `src/main.rs` starts the server. `run` in `src/lib.rs` loads the saved sign-ins and the whole catalog into memory, then listens.
+1. `src/main.rs` has three commands: `serve` runs the server, `migrate` prepares the database, `move-data` copies the data of the former server into it.
 2. `context_guard` in `src/auth_routes.rs` sees every request first. For `/api/` it checks the sign-in, checks that the request names the same account in `x-starter-context`, and refuses changes from any other website.
 3. `src/auth.rs` finds the sign-in, renews it when needed, and asks Accounts whether it is still valid (`src/accounts.rs`). Requests without a sign-in can read public entries.
-4. The handler answers from memory: starters in `src/lib.rs`, the other three kinds ("blocks") in `src/blocks.rs`.
-5. A change is saved to PostgreSQL by `src/store.rs`.
+4. The handler reads and writes the shared records: starters in `src/lib.rs`, the other three kinds ("blocks") in `src/blocks.rs`.
+5. Records are in PostgreSQL (`src/db.rs`, tables in `migrations/`), files in an S3 bucket (`src/objects.rs`).
+
+No copy of the server keeps anything for itself, so several can run side by side. [The pod page](../../deploy/pods/README.md) shows how, and how the data of the former server moves.
 
 Publishing a public starter, or any block, also stores the file in Briefcase (`src/briefcase.rs`). Each step is written down first (`src/durable.rs`), so a retry with the same `Idempotency-Key` continues where it stopped. `src/authority.rs` asks Accounts for a proof for each Briefcase step. Briefcase never gets the user's sign-in.
 
-Other files: `src/files.rs` reads a starter's files from its Git bundle without running anything, `src/semantic.rs` ranks search results by meaning, and `src/namespaces.rs` moves old names to the current ones at start-up.
+Other files: `src/files.rs` reads a starter's files from its Git bundle without running anything, `src/semantic.rs` ranks search results by meaning, `src/seal.rs` encrypts saved sign-ins, and `src/namespaces.rs` moves old names to the current ones for `move-data`.
 
 ## Addresses it answers
 
@@ -25,6 +27,7 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 | Address | What it does |
 | --- | --- |
 | `GET /healthz` | Says the server is running, and its version |
+| `GET /readyz` | Says whether it can work: its database answers and it is not stopping |
 | `GET /api/v1/search?q=` | Searches all four kinds |
 | `GET`, `POST /api/v1/starters` | Lists or creates starters |
 | `GET /api/v1/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
@@ -34,6 +37,7 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 | `GET`, `POST /api/v1/blocks` | Lists or publishes genes, ISIs and functions |
 | `GET /api/v1/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
 | `/auth/...` | Sign-in for the website and the CLI, switching accounts, and sign-out |
+| `POST /auth/upload` | Gives the browser a permission to publish one block straight to this server. It works once, for two minutes |
 | `POST /webhooks/accounts` | Signed messages from Accounts, for example when a handle changes |
 
 ## Run and test
@@ -41,40 +45,55 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 From the top folder of the repo:
 
 ```sh
-STARTER_BIND=127.0.0.1:8080 STARTER_FRONTEND_URL=http://127.0.0.1:5173 cargo run -p silicon-starter-api
-cargo test -p silicon-starter-api
-cargo clippy -p silicon-starter-api -- -D warnings
+deploy/pods/rust-tests.sh -p silicon-starter-api
+cargo clippy -p silicon-starter-api --all-targets -- -D warnings
 ```
 
-Without other settings it starts with an empty catalog that is gone when it stops, and nobody can sign in.
+`rust-tests.sh` needs Docker: it starts a Postgres for the tests and removes it again. `deploy/pods/test.sh IMAGE` tests the finished image.
+
+To run it by hand you need a Postgres and a bucket. Set the values marked "always" in [`.env.example`](../../.env.example), then:
+
+```sh
+cargo run -p silicon-starter-api -- migrate
+cargo run -p silicon-starter-api -- serve
+```
+
+Without Starter's own identity in Accounts, nobody can sign in.
 
 ## Settings
 
-All settings are environment variables. The addresses it calls are read in `src/accounts.rs` (Accounts) and `src/briefcase.rs` (Briefcase).
+All settings are environment variables. Every address is in `src/endpoints.rs`. It must be `https`, except on your own computer.
 
 | Name | What it does |
 | --- | --- |
 | `STARTER_BIND` | Address and port to listen on. Default `0.0.0.0:8080` |
-| `STARTER_FRONTEND_URL` | The website's address: the only site allowed to call it from a browser, and where people return after sign-in |
-| `STARTER_DATABASE_URL` (or `DATABASE_URL`) | PostgreSQL |
+| `SILICON_STARTER_URL` | The website's address: the only site allowed to call it from a browser, and where people return after sign-in. Default `https://starter.teamofsilicons.com` |
+| `SILICON_ACCOUNTS_BACKEND_URL` | Use another Accounts. The former name `ACCOUNTS_URL` alone stops the server with an error. Default `https://backend.accounts.teamofsilicons.com`. The sign-in page comes from its `/.well-known/openid-configuration` |
+| `SILICON_BRIEFCASE_BACKEND_URL` | Use another Briefcase. Default `https://backend.briefcase.teamofsilicons.com` |
+| `STARTER_DATABASE_URL` (or `DATABASE_URL`) | PostgreSQL. Always needed |
+| `STARTER_DATABASE_CONNECTIONS` | Most database connections of one copy. Default 5 |
+| `STARTER_THREADS` | Threads for requests. Default 2 |
+| `STARTER_FILES_BUCKET` | The S3 bucket for files. Always needed. Access comes from the AWS SDK's normal chain |
+| `STARTER_FILES_PATH_STYLE` | `true` only for a test bucket on your own computer |
 | `STARTER_ACCOUNTS_APP_ID`, `STARTER_ACCOUNTS_APP_SECRET` | Starter's own identity in Accounts |
 | `STARTER_ACCOUNTS_WEBHOOK_SECRET` | Checks that messages really come from Accounts |
-| `STARTER_AUTH_FILE`, `STARTER_AUTH_ENCRYPTION_KEY` | Where sign-ins are kept, and the key (64 hex characters) that encrypts them |
-| `ACCOUNTS_URL`, `BRIEFCASE_URL` | Use another Accounts or Briefcase |
+| `STARTER_AUTH_ENCRYPTION_KEY` | The key (64 hex characters) that encrypts saved sign-ins. Always needed |
 | `GEMINI_API_KEY` | Turns on search by meaning. Without it, search matches words |
-| `STARTER_OWNER_MIGRATION` | Gives old entries without an account to their owner. See [ACCOUNTS.md](../../docs/ACCOUNTS.md) |
+| `STARTER_OLD_DATABASE_URL`, `STARTER_OLD_AUTH_FILE` | Only for `move-data`: where the former data is |
+| `STARTER_OWNER_MIGRATION` | Only for `move-data`: gives old entries without an account to their owner. See [ACCOUNTS.md](../../docs/ACCOUNTS.md) |
 
 ## Where data is kept
 
-- **PostgreSQL:** the whole catalog, including the files, as one row in `starter_accounts_state`.
-- **`STARTER_AUTH_FILE`:** all sign-ins, encrypted.
-- **`<STARTER_AUTH_FILE>.features.sqlite`:** the progress of each publication, encrypted.
+- **PostgreSQL:** the catalog, all sign-ins and the progress of each publication. Sign-ins and progress are encrypted.
+- **S3 bucket:** Git bundles, contents of blocks, and publications on their way to Briefcase (encrypted). A file is named by its checksum and never deleted.
 - **Briefcase:** a copy of every published block and public release, in the publisher's own account.
 
 ## Things that surprise people
 
-- Run only one copy. The catalog lives in memory and each save writes all of it, so two copies would overwrite each other.
-- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server cannot read the saved sign-ins and does not start.
+- The server never changes tables. Run `migrate` once before an update, or it does not start.
+- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server starts, but everybody has to sign in again. The log says so.
 - Owners are matched by their Accounts UUID. Handles such as `c:alice` can change and are only for display.
+- It serves no pages. The page people return to after sign-in is part of the website.
+- A sign-in belongs to the Accounts it came from and is never sent to another one. After a change of Accounts, people sign in again.
 - Publishing a block accepts requests up to 12 MB. A push is limited to 2 MB, the default of axum.
 - Reading or changing a private entry of someone else answers 404 or 403, so a missing entry may just be private.

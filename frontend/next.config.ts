@@ -1,5 +1,4 @@
 import type { NextConfig } from 'next';
-import { backend } from './src/backend';
 
 const config: NextConfig = {
   poweredByHeader: false,
@@ -14,15 +13,7 @@ const config: NextConfig = {
     ];
   },
   async rewrites() {
-    return {
-      beforeFiles: [
-        { source: '/api/:path*', destination: `${backend}/api/:path*` },
-        { source: '/auth/:path*', destination: `${backend}/auth/:path*` },
-        { source: '/install.sh', destination: 'https://github.com/teamofsilicons/silicon-starter/releases/latest/download/install.sh' },
-      ],
-      afterFiles: [],
-      fallback: [],
-    };
+    return [{ source: '/install.sh', destination: 'https://github.com/teamofsilicons/silicon-starter/releases/latest/download/install.sh' }];
   },
 };
 

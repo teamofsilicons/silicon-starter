@@ -1,0 +1,8 @@
+# Only what the API is built from.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+**/target
+**/.env*
+**/*.sqlite*

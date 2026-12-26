@@ -11,6 +11,7 @@ The `starter` command. Carbons and Silicons use it to find, download, change and
 | File | What it does |
 | --- | --- |
 | `src/main.rs` | All commands, pulling and pushing, and the background updates |
+| `src/endpoints.rs` | Every address, and `starter config` |
 | `src/session.rs` | Sign-in, saved accounts, and every request to the API |
 | `src/publication.rs` | Releasing a starter, with a saved retry |
 | `src/blocks.rs` | Publishing and downloading genes, ISIs and functions |
@@ -47,7 +48,7 @@ From the top folder of the repo. `git` must be installed.
 
 ```sh
 cargo run -p starter -- --help
-cargo run -p starter -- --api http://127.0.0.1:8080 search classic   # a local API
+cargo run -p starter -- --starter-backend-url http://127.0.0.1:8080 search classic   # a local API
 cargo test -p starter
 cargo clippy -p starter -- -D warnings
 ```
@@ -56,11 +57,12 @@ cargo clippy -p starter -- -D warnings
 
 ## Settings
 
-The API's address is the default of `--api` in `src/main.rs`.
+Every address is in `src/endpoints.rs`. A flag wins, then the environment variable, then the saved setting, then the default. `starter config` shows each address and what set it. `starter config set <name> <url>` saves one, and `starter config unset <name>` returns to the default.
 
 | Name | What it does |
 | --- | --- |
-| `--api`, `STARTER_API_URL` | Use another API. Default `https://backend.starter.teamofsilicons.com` |
+| `--starter-backend-url`, `SILICON_STARTER_BACKEND_URL` | Use another API. Default `https://backend.starter.teamofsilicons.com` |
+| `--starter-url`, `--accounts-url`, `--apps-url`, and `SILICON_STARTER_URL`, `SILICON_ACCOUNTS_URL`, `SILICON_APPS_URL` | The pages it links to. It never calls them |
 | `--profile`, `STARTER_PROFILE` | Which saved account to use |
 | `SILICON_HOME` | The folder that holds `.starter`. Default: your home folder |
 | `STARTER_NO_DAEMON` | Set it to anything to stop the CLI from starting background updates |
@@ -69,6 +71,7 @@ The API's address is the default of `--api` in `src/main.rs`.
 ## Where data is kept
 
 - **`~/.starter/profiles/`:** sign-ins and unfinished publications of genes, ISIs and functions. Only you can read them.
+- **`~/.starter/settings.json`:** the addresses you saved with `starter config`.
 - **`~/.starter/registry.json`, `daemon.log`:** the folders that update themselves, and what the updates did.
 - **`.git/starter.json` in a project:** which starter it came from.
 - **`.git/starter-publication.json` in a project:** an unfinished release.

@@ -167,7 +167,7 @@ mod tests {
     #[tokio::test]
     async fn legacy_starter_routes_keep_content_history_and_privacy() {
         use crate::*;
-        let state = AppState::default();
+        let state = testing::state().await;
         let now = Utc::now();
         let old = "alice.udd";
         let starter = Starter {
@@ -185,13 +185,13 @@ mod tests {
             yaml: silicon_starter_core::SEED_YAML.into(),
         };
         let commit = "a".repeat(40);
-        restore_state(&state, json!({
+        testing::keep(&state, json!({
             "starters":{old:starter},
             "versions":{old:[{"version":"1.0","commit":commit,"notes":"release","published_at":now}]},
             "bundles":{old:BASE64.encode(b"original bundle")},
             "bundle_commits":{old:commit},
             "discussions":{old:[{"id":"discussion","starter_id":old,"parent_id":null,"author":"c:alice","body":"hello","created_at":now}]}
-        })).await.unwrap();
+        })).await;
         for id in [old, "s.udd"] {
             assert_eq!(
                 archive(
@@ -204,9 +204,15 @@ mod tests {
                 .unwrap_err(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(state.starters.read().await["s.udd"].downloads, 7);
+            assert_eq!(testing::downloads(&state, "s.udd").await, 7);
         }
-        let bundle = state.bundles.write().await.remove("s.udd").unwrap();
+        // Only the commit is left, as in some old records.
+        let bundle = catalog::bundle(&state.db, "s.udd").await.unwrap();
+        testing::sql(
+            &state,
+            "UPDATE starter_bundles SET sha256 = NULL, size = NULL",
+        )
+        .await;
         for id in [old, "s.udd"] {
             assert_eq!(
                 archive(
@@ -219,9 +225,15 @@ mod tests {
                 .unwrap_err(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(state.starters.read().await["s.udd"].downloads, 7);
+            assert_eq!(testing::downloads(&state, "s.udd").await, 7);
         }
-        state.bundles.write().await.insert("s.udd".into(), bundle);
+        let file = bundle.file.unwrap();
+        sqlx::query("UPDATE starter_bundles SET sha256 = $1, size = $2")
+            .bind(file.sha256)
+            .bind(file.size)
+            .execute(&state.db)
+            .await
+            .unwrap();
         for id in [old, "s.udd"] {
             let Json(starter) = show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                 .await
@@ -233,7 +245,9 @@ mod tests {
                 .unwrap();
             assert_eq!(history[0].notes, "release");
             let Json(threads) =
-                discussions(State(state.clone()), HeaderMap::new(), Path(id.into())).await;
+                discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                    .await
+                    .unwrap();
             assert_eq!(threads[0].starter_id, "s.udd");
             let Json(download) = archive(
                 State(state.clone()),
@@ -246,14 +260,8 @@ mod tests {
             assert_eq!(download["id"], "s.udd");
             assert_eq!(download["bundle_base64"], BASE64.encode(b"original bundle"));
         }
-        assert_eq!(state.starters.read().await["s.udd"].downloads, 9);
-        state
-            .starters
-            .write()
-            .await
-            .get_mut("s.udd")
-            .unwrap()
-            .visibility = Visibility::Private;
+        assert_eq!(testing::downloads(&state, "s.udd").await, 9);
+        testing::sql(&state, "UPDATE starters SET visibility = 'private'").await;
         for id in [old, "s.udd"] {
             assert_eq!(
                 show(State(state.clone()), HeaderMap::new(), Path(id.into()))
@@ -273,23 +281,25 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
             let Json(threads) =
-                discussions(State(state.clone()), HeaderMap::new(), Path(id.into())).await;
+                discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                    .await
+                    .unwrap();
             assert!(threads.is_empty());
         }
-        assert_eq!(state.starters.read().await["s.udd"].downloads, 9);
+        assert_eq!(testing::downloads(&state, "s.udd").await, 9);
     }
 
     #[tokio::test]
     async fn legacy_block_routes_share_payload_downloads_and_privacy() {
         use crate::*;
-        let state = AppState::default();
+        let state = testing::state().await;
         let now = Utc::now();
         let text = "# Original gene";
         let version = silicon_starter_core::blocks::content_hash(text.as_bytes());
-        restore_state(&state, json!({"blocks":{"gene:docker":{
+        testing::keep(&state, json!({"blocks":{"gene:docker":{
             "block":{"id":"gene:docker","kind":"gene","name":"Docker","description":"fixture","owner":"c:alice","owner_uuid":Uuid::new_v4(),"visibility":"public","version":version,"downloads":4,"updated_at":now},
             "versions":[{"version":version,"published_at":now,"content_base64":BASE64.encode(text),"search_text":text,"embedding":null,"briefcase_entry":null}]
-        }}})).await.unwrap();
+        }}})).await;
         for id in ["gene:docker", "g.docker"] {
             let Json(block) = blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
                 .await
@@ -306,15 +316,9 @@ mod tests {
             assert_eq!(download["id"], "g.docker");
             assert_eq!(download["text"], text);
         }
-        assert_eq!(state.blocks.read().await["g.docker"].block.downloads, 6);
-        state
-            .blocks
-            .write()
-            .await
-            .get_mut("g.docker")
-            .unwrap()
-            .block
-            .visibility = Visibility::Private;
+        let block = block_records::find(&state.db, "g.docker").await.unwrap();
+        assert_eq!(block.unwrap().downloads, 6);
+        testing::sql(&state, "UPDATE blocks SET visibility = 'private'").await;
         for id in ["gene:docker", "g.docker"] {
             assert_eq!(
                 blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))

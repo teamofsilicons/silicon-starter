@@ -41,22 +41,23 @@ pub struct Snapshot {
 }
 static CURRENT: OnceLock<Snapshot> = OnceLock::new();
 
-pub fn normalize_api(value: &str) -> Result<String> {
-    let url = reqwest::Url::parse(value)?;
+/// HTTPS, or HTTP on this machine, without credentials.
+fn secure(url: &reqwest::Url) -> bool {
     let local = matches!(
         url.host_str(),
         Some("127.0.0.1" | "localhost" | "[::1]" | "::1")
     );
-    if !(url.scheme() == "https" || url.scheme() == "http" && local)
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
+    (url.scheme() == "https" || url.scheme() == "http" && local)
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+pub fn normalize_api(value: &str) -> Result<String> {
+    let url = reqwest::Url::parse(value)?;
+    if !secure(&url) || url.query().is_some() || url.fragment().is_some() || url.path() != "/" {
         return Err(
-            "--api must be an HTTPS origin (HTTP loopback is supported for development)".into(),
+            "an address must be an HTTPS origin (HTTP loopback is supported for development)"
+                .into(),
         );
     }
     Ok(url.as_str().trim_end_matches('/').to_owned())
@@ -209,7 +210,7 @@ impl Snapshot {
     pub fn for_checkout(&self, binding: &local::Binding) -> Result<Self> {
         if normalize_api(&binding.api)? != self.selection.api {
             return Err(format!(
-                "checkout belongs to {}; use its original --api",
+                "checkout belongs to {}; use its original --starter-backend-url",
                 binding.api
             )
             .into());
@@ -418,11 +419,7 @@ pub async fn device_login(recover: bool) -> Result<()> {
             .or_else(|| response["verification_uri"].as_str())
             .ok_or("sign-in URL missing")?;
         let url = reqwest::Url::parse(uri)?;
-        if url.scheme() != "https"
-            || url.host_str().is_none()
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
+        if !secure(&url) {
             return Err("sign-in URL must be HTTPS".into());
         }
         DeviceReceipt {

@@ -14,10 +14,9 @@ use silicon_starter_core::{
     valid_id, validate_silicon_yaml,
 };
 use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
+    collections::HashMap,
+    sync::{Arc, atomic::AtomicBool},
 };
-use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 mod accounts;
@@ -25,35 +24,54 @@ mod auth;
 mod auth_routes;
 use auth_routes::*;
 mod authority;
+mod block_records;
 mod blocks;
 mod briefcase;
+mod catalog;
+pub mod db;
 mod durable;
+mod endpoints;
 mod feature_routes;
 mod files;
+pub mod move_data;
+// Only `move-data` needs it: the server finds the names already moved.
 mod namespaces;
+pub mod objects;
+pub mod seal;
 mod semantic;
-mod store;
+mod service;
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod tests;
+use objects::{Kind, Objects, Stored};
+pub use service::{run, start_log};
 
-#[derive(Clone, Default)]
+/// The way to what all copies of the server share. Nothing people save is kept in here.
+#[derive(Clone)]
 pub struct AppState {
-    pub blocks: Arc<RwLock<HashMap<String, blocks::StoredBlock>>>,
-    pub block_publish_lock: Arc<Mutex<()>>,
-    pub persist_lock: Arc<Mutex<()>>,
-    pub starters: Arc<RwLock<HashMap<String, Starter>>>,
-    pub starter_aliases: Arc<RwLock<HashMap<String, String>>>,
-    pub versions: Arc<RwLock<HashMap<String, Vec<Version>>>>,
-    pub discussions: Arc<RwLock<HashMap<String, Vec<Discussion>>>>,
-    pub sessions: Arc<RwLock<HashMap<String, serde_json::Value>>>,
-    pub data_file: Option<String>,
-    pub bundles: Arc<RwLock<HashMap<String, Vec<u8>>>>,
-    pub bundle_commits: Arc<RwLock<HashMap<String, String>>>,
+    pub db: sqlx::PgPool,
+    pub objects: Objects,
     pub auth: Arc<auth::AuthState>,
-    pub store: Option<Arc<store::Store>>,
-    pub account_event_ids: Arc<RwLock<HashSet<String>>>,
-    pub account_profile_updated_at: Arc<RwLock<HashMap<String, chrono::DateTime<Utc>>>>,
-    pub briefcase_entries: Arc<RwLock<HashMap<String, Uuid>>>,
-    pub(crate) feature_store: Arc<tokio::sync::OnceCell<durable::FeatureStore>>,
-    pub(crate) publication_lock: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) publications: durable::FeatureStore,
+    /// This copy is about to end; see service.rs.
+    pub(crate) stopping: Arc<AtomicBool>,
+    /// Sign-ins of tests, which have no Silicon Accounts to ask.
+    #[cfg(test)]
+    pub(crate) signed_in: Arc<HashMap<String, auth::SessionTokens>>,
+}
+impl AppState {
+    pub fn new(db: sqlx::PgPool, objects: Objects, sealer: seal::Sealer) -> Self {
+        Self {
+            auth: Arc::new(auth::AuthState::new(db.clone(), sealer.clone())),
+            publications: durable::FeatureStore::new(db.clone(), objects.clone(), sealer),
+            stopping: Arc::default(),
+            #[cfg(test)]
+            signed_in: Arc::default(),
+            db,
+            objects,
+        }
+    }
 }
 #[derive(Deserialize)]
 struct ListQuery {
@@ -83,16 +101,10 @@ struct PublishRequest {
     notes: String,
 }
 
-pub fn seeded_state() -> AppState {
-    AppState {
-        starters: Arc::new(RwLock::new(HashMap::new())),
-        auth: Arc::new(auth::AuthState::from_env()),
-        ..Default::default()
-    }
-}
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(health))
+        .route("/readyz", get(service::ready))
         .route("/api/v1/starters", get(list).post(create))
         .route("/api/v1/search", get(search))
         .route("/api/v1/blocks", get(blocks::list).post(blocks::publish))
@@ -117,10 +129,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/auth/login", get(auth_login))
         .route("/auth/attempt", post(auth_attempt))
-        .route(
-            "/auth/callback",
-            get(auth_callback).post(auth_callback_json),
-        )
+        .route("/auth/callback", post(auth_callback))
         .route("/auth/cli", post(auth_cli))
         .route("/auth/cli/start", post(auth_cli_start))
         .route("/auth/cli/complete", post(auth_cli_complete))
@@ -128,6 +137,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/session", get(auth_session))
         .route("/auth/contexts", get(auth_contexts))
         .route("/auth/context", post(auth_context))
+        .route("/auth/upload", post(auth_upload))
         .route("/auth/logout", post(auth_logout))
         .route("/webhooks/accounts", post(accounts_webhook))
         .layer(axum::middleware::from_fn_with_state(
@@ -138,8 +148,7 @@ pub fn router(state: AppState) -> Router {
         .layer(
             tower_http::cors::CorsLayer::new()
                 .allow_origin(
-                    std::env::var("STARTER_FRONTEND_URL")
-                        .unwrap_or_else(|_| "http://127.0.0.1:3000".into())
+                    frontend_url()
                         .parse::<HeaderValue>()
                         .expect("valid frontend origin"),
                 )
@@ -149,43 +158,23 @@ pub fn router(state: AppState) -> Router {
                     HeaderName::from_static("content-type"),
                     HeaderName::from_static("x-starter-session"),
                     HeaderName::from_static("x-starter-context"),
+                    HeaderName::from_static("x-starter-upload"),
                     HeaderName::from_static("idempotency-key"),
                     HeaderName::from_static("x-starter-mode"),
                     HeaderName::from_static("x-accounts-signature"),
                     HeaderName::from_static("x-accounts-timestamp"),
                 ]),
         )
+        .layer(axum::middleware::from_fn(service::log_failures))
 }
-async fn persist_state(s: &AppState) {
-    if let Err(error) = persist_state_checked(s).await {
-        eprintln!("starter state persistence failed: {error}");
-    }
-}
-async fn persist_state_checked(s: &AppState) -> Result<(), String> {
-    let _snapshot = s.persist_lock.lock().await;
-    save_state_unlocked(s).await
-}
-async fn save_state_unlocked(s: &AppState) -> Result<(), String> {
-    let Some(store) = &s.store else { return Ok(()) };
-    let value = json!({
-        "blocks": *s.blocks.read().await,
-        "starters": *s.starters.read().await,
-        "starter_aliases": *s.starter_aliases.read().await,
-        "versions": *s.versions.read().await,
-        "discussions": *s.discussions.read().await,
-        "bundles": s.bundles.read().await.iter().map(|(k,v)| (k.clone(), BASE64.encode(v))).collect::<HashMap<_,_>>(),
-        "bundle_commits": *s.bundle_commits.read().await,
-        "account_event_ids": *s.account_event_ids.read().await,
-        "account_profile_updated_at": *s.account_profile_updated_at.read().await,
-        "briefcase_entries": *s.briefcase_entries.read().await,
-    });
-    store.save(value).await.map_err(|_| {
-        "Starter catalog persistence failed; retry the original publication".to_owned()
-    })
+/// The files bucket did not do it; the person can try again.
+fn no_file(error: String) -> StatusCode {
+    tracing::error!(error, "the files bucket did not answer a request");
+    StatusCode::SERVICE_UNAVAILABLE
 }
 async fn health() -> Json<serde_json::Value> {
     Json(
-        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":"https://accounts.teamofsilicons.com"}),
+        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":endpoints::accounts_backend().ok()}),
     )
 }
 async fn authenticated_session(
@@ -193,9 +182,7 @@ async fn authenticated_session(
     headers: &HeaderMap,
 ) -> Result<auth::SessionTokens, StatusCode> {
     let id = session_id(headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let tokens = s
-        .auth
-        .get(&id)
+    let tokens = session_tokens(s, &id)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
@@ -208,6 +195,13 @@ async fn authenticated_session(
     }
     Ok(tokens)
 }
+async fn session_tokens(s: &AppState, id: &str) -> Result<Option<auth::SessionTokens>, String> {
+    #[cfg(test)]
+    if let Some(tokens) = s.signed_in.get(id) {
+        return Ok(Some(tokens.clone()));
+    }
+    s.auth.get(id).await
+}
 fn require_owner(session: &auth::SessionTokens, owner_uuid: &str) -> Result<(), StatusCode> {
     if !owner_uuid.is_empty() && session.account_uuid() == owner_uuid {
         Ok(())
@@ -219,54 +213,36 @@ async fn list(
     State(s): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
-) -> Json<Vec<Starter>> {
+) -> Result<Json<Vec<Starter>>, StatusCode> {
     let term = q.q.unwrap_or_default().to_lowercase();
-    let account = authenticated_session(&s, &headers)
+    let mut starters = visible_starters(&s, &headers).await?;
+    starters.retain(|x| {
+        q.owner.as_ref().is_none_or(|o| &x.owner == o)
+            && q.visibility
+                .as_ref()
+                .is_none_or(|v| std::mem::discriminant(&x.visibility) == std::mem::discriminant(v))
+            && (term.is_empty()
+                || format!("{} {} {} {}", x.id, x.name, x.description, x.tags.join(" "))
+                    .to_lowercase()
+                    .contains(&term))
+    });
+    Ok(Json(starters))
+}
+async fn visible_starters(s: &AppState, headers: &HeaderMap) -> catalog::Result<Vec<Starter>> {
+    let account = authenticated_session(s, headers)
         .await
         .map(|session| session.account_uuid().to_owned())
         .unwrap_or_default();
-    Json(
-        s.starters
-            .read()
-            .await
-            .values()
-            .filter(|x| {
-                matches!(x.visibility, Visibility::Public)
-                    || !x.owner_uuid.is_empty() && account == x.owner_uuid
-            })
-            .filter(|x| q.owner.as_ref().is_none_or(|o| &x.owner == o))
-            .filter(|x| {
-                q.visibility.as_ref().is_none_or(|v| {
-                    std::mem::discriminant(&x.visibility) == std::mem::discriminant(v)
-                })
-            })
-            .filter(|x| {
-                term.is_empty()
-                    || format!("{} {} {} {}", x.id, x.name, x.description, x.tags.join(" "))
-                        .to_lowercase()
-                        .contains(&term)
-            })
-            .cloned()
-            .collect(),
-    )
+    catalog::starters(&s.db, &account).await
 }
 async fn search(
     State(s): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<SearchQuery>,
-) -> Json<Vec<serde_json::Value>> {
+) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
     // Build the authorized candidate set before ranking; semantic matches need not contain the query.
-    let Json(starters) = list(
-        State(s.clone()),
-        headers.clone(),
-        Query(ListQuery {
-            q: None,
-            owner: None,
-            visibility: None,
-        }),
-    )
-    .await;
-    let mut items: Vec<_> = starters
+    let mut items: Vec<_> = visible_starters(&s, &headers)
+        .await?
         .into_iter()
         .map(|item| {
             let text = format!(
@@ -280,11 +256,11 @@ async fn search(
             (json!(item), text, None)
         })
         .collect();
-    items.extend(blocks::search_items(&s, &headers).await);
+    items.extend(blocks::search_items(&s, &headers).await?);
     let query = q.q.unwrap_or_default();
     let term = query.trim().to_lowercase();
     if term.is_empty() {
-        return Json(items.into_iter().map(|(item, _, _)| item).collect());
+        return Ok(Json(items.into_iter().map(|(item, _, _)| item).collect()));
     }
     let query_embedding = if std::env::var_os("GEMINI_API_KEY").is_some() {
         semantic::embed(&query, true).await.ok()
@@ -313,7 +289,7 @@ async fn search(
         b.0.total_cmp(&a.0)
             .then_with(|| a.1["id"].as_str().cmp(&b.1["id"].as_str()))
     });
-    Json(scored.into_iter().map(|(_, item)| item).collect())
+    Ok(Json(scored.into_iter().map(|(_, item)| item).collect()))
 }
 
 async fn show(
@@ -321,13 +297,8 @@ async fn show(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Starter>, StatusCode> {
-    let id = resolve_starter_id(&s, &id).await;
-    let x = s
-        .starters
-        .read()
-        .await
-        .get(&id)
-        .cloned()
+    let x = catalog::starter(&s.db, &id)
+        .await?
         .ok_or(StatusCode::NOT_FOUND)?;
     if matches!(x.visibility, Visibility::Private)
         && !authenticated_session(&s, &headers)
@@ -344,15 +315,7 @@ async fn versions(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<Version>>, StatusCode> {
     let Json(starter) = show(State(s.clone()), headers, Path(id)).await?;
-    let id = starter.id;
-    Ok(Json(
-        s.versions
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .unwrap_or_default(),
-    ))
+    Ok(Json(catalog::versions(&s.db, &starter.id).await?))
 }
 async fn create(
     State(s): State<AppState>,
@@ -375,7 +338,7 @@ async fn create(
         return Err((StatusCode::BAD_REQUEST, Json(json!({"error":e}))));
     }
     let x = Starter {
-        id: input.id.clone(),
+        id: input.id,
         name: input.name,
         description: input.description,
         owner,
@@ -388,17 +351,12 @@ async fn create(
         tags: input.tags,
         yaml: input.yaml,
     };
-    {
-        let mut starters = s.starters.write().await;
-        if starters.contains_key(&input.id) {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({"error":"this starter name is already taken"})),
-            ));
-        }
-        starters.insert(input.id, x.clone());
+    if !catalog::create(&s.db, &x).await? {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({"error":"this starter name is already taken"})),
+        ));
     }
-    persist_state(&s).await;
     Ok((StatusCode::CREATED, Json(x)))
 }
 async fn star(
@@ -408,14 +366,10 @@ async fn star(
 ) -> Result<Json<Starter>, StatusCode> {
     authenticated_session(&s, &headers).await?;
     let Json(starter) = show(State(s.clone()), headers, Path(id)).await?;
-    let id = starter.id;
-    let mut m = s.starters.write().await;
-    let x = m.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
-    x.stars += 1;
-    let out = x.clone();
-    drop(m);
-    persist_state(&s).await;
-    Ok(Json(out))
+    catalog::star(&s.db, &starter.id)
+        .await?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 async fn fork(
     State(s): State<AppState>,
@@ -425,9 +379,7 @@ async fn fork(
     let session = authenticated_session(&s, &headers).await?;
     let owner = session.actor_id().to_owned();
     let Json(src) = show(State(s.clone()), headers, Path(id)).await?;
-    let id = src.id.clone();
-    let mut m = s.starters.write().await;
-    let fork = Starter {
+    let fork = catalog::fork(&s.db, &src.id, |src| Starter {
         id: format!("s.fork-{}", Uuid::new_v4().simple()),
         name: format!("{} (fork)", src.name),
         owner,
@@ -436,22 +388,17 @@ async fn fork(
         downloads: 0,
         updated_at: Utc::now(),
         ..src
-    };
-    m.insert(fork.id.clone(), fork.clone());
-    drop(m);
-    let bundle = s.bundles.read().await.get(&id).cloned();
-    if let Some(bundle) = bundle {
-        s.bundles.write().await.insert(fork.id.clone(), bundle);
-    }
-    let commit = s.bundle_commits.read().await.get(&id).cloned();
-    if let Some(commit) = commit {
-        s.bundle_commits
-            .write()
-            .await
-            .insert(fork.id.clone(), commit);
-    }
-    persist_state(&s).await;
+    })
+    .await?
+    .ok_or(StatusCode::NOT_FOUND)?;
     Ok((StatusCode::CREATED, Json(fork)))
+}
+/// The pushed Git bundle, checked against its record. An empty one needs no bucket.
+async fn bundle_bytes(s: &AppState, file: &Stored) -> Result<Vec<u8>, StatusCode> {
+    if file.size == 0 {
+        return Ok(Vec::new());
+    }
+    s.objects.get(Kind::Bundle, file).await.map_err(no_file)
 }
 async fn archive(
     State(s): State<AppState>,
@@ -470,43 +417,28 @@ async fn archive(
     }
     let Json(visible) = show(State(s.clone()), headers, Path(id)).await?;
     let id = visible.id;
-    let _snapshot = s.persist_lock.lock().await;
-    let mut starters = s.starters.write().await;
-    let starter = starters.get_mut(&id).ok_or(StatusCode::NOT_FOUND)?;
-    let bundle = s.bundles.read().await.get(&id).cloned().unwrap_or_default();
-    if bundle.is_empty() {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    let bundle = catalog::bundle(&s.db, &id).await?;
+    let file = bundle
+        .file
+        .filter(|file| file.size > 0)
+        .ok_or(StatusCode::NOT_FOUND)?;
     let requested = q.get("ref").or_else(|| q.get("version"));
     let commit = if let Some(r) = requested {
-        s.versions
-            .read()
-            .await
-            .get(&id)
-            .and_then(|vs| {
-                vs.iter()
-                    .find(|v| &v.version == r)
-                    .map(|v| v.commit.clone())
-            })
-            .unwrap_or_else(|| r.clone())
+        catalog::versions(&s.db, &id)
+            .await?
+            .into_iter()
+            .find(|v| &v.version == r)
+            .map_or_else(|| r.clone(), |v| v.commit)
     } else {
-        s.bundle_commits
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .unwrap_or_default()
+        bundle.commit.unwrap_or_default()
     };
     if !silicon_starter_core::local::is_hex_commit(&commit) {
         return Err(StatusCode::NOT_FOUND);
     }
-    starter.downloads += 1;
-    drop(starters);
-    if save_state_unlocked(&s).await.is_err() {
-        if let Some(starter) = s.starters.write().await.get_mut(&id) {
-            starter.downloads -= 1;
-        }
-        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    let bundle = bundle_bytes(&s, &file).await?;
+    // Only a download that can be handed out is counted.
+    if !catalog::count_download(&s.db, &id).await? {
+        return Err(StatusCode::NOT_FOUND);
     }
     Ok(Json(json!({
         "id": id,
@@ -523,20 +455,27 @@ async fn files(
 ) -> Result<Json<files::RepositoryFiles>, (StatusCode, Json<serde_json::Value>)> {
     let Json(starter) = show(State(s.clone()), headers, Path(id))
         .await
-        .map_err(|status| (status, Json(json!({"error":"starter not found"}))))?;
-    let id = starter.id;
-    let bundle = s.bundles.read().await.get(&id).cloned();
-    let Some(bundle) = bundle else {
+        .map_err(|status| {
+            let error = if status == StatusCode::NOT_FOUND {
+                "starter not found"
+            } else {
+                "the catalog does not answer; try again"
+            };
+            (status, Json(json!({"error":error})))
+        })?;
+    let pushed = catalog::bundle(&s.db, &starter.id).await?;
+    let Some(file) = pushed.file else {
         return Ok(Json(files::draft(starter.yaml)));
     };
-    let commit = s
-        .bundle_commits
-        .read()
-        .await
-        .get(&id)
-        .cloned()
-        .unwrap_or_default();
-    tokio::task::spawn_blocking(move || files::read_bundle(bundle, commit))
+    let turn = files::turn().await;
+    let bundle = bundle_bytes(&s, &file).await.map_err(|status| {
+        (
+            status,
+            Json(json!({"error":"the repository could not be read; try again"})),
+        )
+    })?;
+    let commit = pushed.commit.unwrap_or_default();
+    files::read_bundle(turn, bundle, commit)
         .await
         .map_err(|_| {
             (
@@ -558,21 +497,17 @@ async fn push(
     Path(id): Path<String>,
     Json(input): Json<PushRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    let id = resolve_starter_id(&s, &id).await;
+    let gone = || {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error":"starter not found"})),
+        )
+    };
     let session = authenticated_session(&s, &headers)
         .await
         .map_err(|status| (status, Json(json!({"error":"authentication required"}))))?;
-    let owner = s
-        .starters
-        .read()
-        .await
-        .get(&id)
-        .map(|starter| starter.owner_uuid.clone())
-        .ok_or((
-            StatusCode::NOT_FOUND,
-            Json(json!({"error":"starter not found"})),
-        ))?;
-    require_owner(&session, &owner).map_err(|status| {
+    let Starter { id, owner_uuid, .. } = catalog::starter(&s.db, &id).await?.ok_or_else(gone)?;
+    require_owner(&session, &owner_uuid).map_err(|status| {
         (
             status,
             Json(json!({"error":"only the owning account can push this starter"})),
@@ -601,21 +536,15 @@ async fn push(
             Json(json!({"error":"commit must be a full git object id"})),
         ));
     }
-    let mut starters = s.starters.write().await;
-    let starter = starters.get_mut(&id).ok_or((
-        StatusCode::NOT_FOUND,
-        Json(json!({"error":"starter not found"})),
-    ))?;
-    starter.yaml = input.yaml;
-    starter.updated_at = Utc::now();
-    starter.version = input.commit.chars().take(8).collect();
-    s.bundles.write().await.insert(id.clone(), bundle);
-    s.bundle_commits
-        .write()
-        .await
-        .insert(id.clone(), input.commit.clone());
-    drop(starters);
-    persist_state(&s).await;
+    let file = s.objects.put(Kind::Bundle, bundle).await.map_err(|error| {
+        (
+            no_file(error),
+            Json(json!({"error":"the bundle could not be saved; push again"})),
+        )
+    })?;
+    if !catalog::push(&s.db, &id, &input.yaml, &input.commit, &file).await? {
+        return Err(gone());
+    }
     Ok(Json(
         json!({"id":id,"commit":input.commit,"message":input.message}),
     ))
@@ -626,18 +555,18 @@ async fn publish(
     Path(id): Path<String>,
     Json(input): Json<PublishRequest>,
 ) -> authority::Result<Json<Version>> {
-    let id = resolve_starter_id(&s, &id).await;
     let session = authenticated_session(&s, &headers).await?;
-    let starter = s
-        .starters
-        .read()
-        .await
-        .get(&id)
-        .cloned()
+    let starter = catalog::starter(&s.db, &id)
+        .await?
         .ok_or(StatusCode::NOT_FOUND)?;
+    let id = starter.id;
     require_owner(&session, &starter.owner_uuid)?;
     let key = feature_routes::key(&headers)?;
-    let _publication = s.publication_lock.lock().await;
+    let commit = input.commit.clone().unwrap_or(input.selector.clone());
+    // Found out now, not after Briefcase has made the release public.
+    if input.notes.contains('\0') || commit.contains('\0') {
+        return Err(catalog::Failed::NotText.into());
+    }
     if !matches!(starter.visibility, Visibility::Private) {
         return briefcase::publish(&s, &session, &id, &input, key)
             .await
@@ -645,38 +574,19 @@ async fn publish(
     }
     // Private registry releases do not require a public Briefcase feature.
     let candidate = release_version(&input.version).map_err(|_| StatusCode::BAD_REQUEST)?;
-    let commit = input.commit.clone().unwrap_or(input.selector.clone());
-    let v = {
-        let mut saved = s.versions.write().await;
-        let versions = saved.entry(id.clone()).or_default();
-        if let Some(existing) = versions
-            .iter()
-            .find(|v| v.version == input.version && v.commit == commit && v.notes == input.notes)
-        {
-            return Ok(Json(existing.clone()));
-        }
-        if versions
-            .iter()
-            .filter_map(|v| release_version(&v.version).ok())
-            .any(|v| v >= candidate)
-        {
-            return Err(authority::Error::conflict(
-                "This release version is already published or superseded",
-            ));
-        }
-        let v = Version {
-            version: input.version,
-            commit,
-            notes: input.notes,
-            published_at: Utc::now(),
-        };
-        versions.push(v.clone());
-        v
+    let version = Version {
+        version: input.version,
+        commit,
+        notes: input.notes,
+        published_at: Utc::now(),
     };
-    persist_state_checked(&s)
-        .await
-        .map_err(authority::Error::unavailable)?;
-    Ok(Json(v))
+    match catalog::release(&s.db, &id, candidate, version).await? {
+        catalog::Release::Published(version) => Ok(Json(version)),
+        catalog::Release::Superseded => Err(authority::Error::conflict(
+            "This release version is already published or superseded",
+        )),
+        catalog::Release::NoStarter => Err(StatusCode::NOT_FOUND.into()),
+    }
 }
 
 async fn commits(
@@ -685,14 +595,9 @@ async fn commits(
     Path(id): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
     let Json(starter) = show(State(s.clone()), headers, Path(id)).await?;
-    let id = starter.id;
     Ok(Json(
-        s.versions
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .unwrap_or_default()
+        catalog::versions(&s.db, &starter.id)
+            .await?
             .into_iter()
             .map(|v| json!({"commit":v.commit,"message":v.notes,"created_at":v.published_at}))
             .collect(),
@@ -702,19 +607,12 @@ async fn discussions(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Json<Vec<Discussion>> {
-    let Ok(Json(starter)) = show(State(s.clone()), headers, Path(id)).await else {
-        return Json(Vec::new());
-    };
-    let id = starter.id;
-    Json(
-        s.discussions
-            .read()
-            .await
-            .get(&id)
-            .cloned()
-            .unwrap_or_default(),
-    )
+) -> Result<Json<Vec<Discussion>>, StatusCode> {
+    match show(State(s.clone()), headers, Path(id)).await {
+        Ok(Json(starter)) => Ok(Json(catalog::discussions(&s.db, &starter.id).await?)),
+        Err(StatusCode::NOT_FOUND) => Ok(Json(Vec::new())),
+        Err(status) => Err(status),
+    }
 }
 async fn add_discussion(
     State(s): State<AppState>,
@@ -724,26 +622,19 @@ async fn add_discussion(
 ) -> Result<(StatusCode, Json<Discussion>), StatusCode> {
     let session = authenticated_session(&s, &headers).await?;
     let Json(starter) = show(State(s.clone()), headers, Path(id)).await?;
-    let id = starter.id;
     if input.body.trim().is_empty() {
         return Err(StatusCode::BAD_REQUEST);
     }
     let d = Discussion {
         id: Uuid::now_v7().to_string(),
-        starter_id: id.clone(),
+        starter_id: starter.id,
         parent_id: input.parent_id,
         author: session.actor_id().into(),
         author_uuid: session.account_uuid().into(),
         body: input.body,
         created_at: Utc::now(),
     };
-    s.discussions
-        .write()
-        .await
-        .entry(id)
-        .or_default()
-        .push(d.clone());
-    persist_state(&s).await;
+    catalog::add_discussion(&s.db, &d).await?;
     Ok((StatusCode::CREATED, Json(d)))
 }
 fn session_id(headers: &HeaderMap) -> Option<String> {
@@ -754,14 +645,6 @@ fn session_id(headers: &HeaderMap) -> Option<String> {
         .or_else(|| cookie_value(headers, "starter_session").map(str::to_owned))
 }
 
-async fn resolve_starter_id(s: &AppState, id: &str) -> String {
-    s.starter_aliases
-        .read()
-        .await
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| id.into())
-}
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers
         .get_all("cookie")
@@ -774,19 +657,14 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value)
 }
 fn frontend_url() -> String {
-    std::env::var("STARTER_FRONTEND_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:3000".into())
-        .trim_end_matches('/')
-        .to_owned()
+    // `run` refuses to start with an address that does not validate.
+    endpoints::starter_pages().expect("valid Starter address")
 }
 fn app_id() -> String {
     std::env::var("STARTER_ACCOUNTS_APP_ID").unwrap_or_else(|_| "starter".into())
 }
 fn secure_cookie() -> &'static str {
-    if std::env::var("STARTER_FRONTEND_URL")
-        .ok()
-        .is_some_and(|v| v.starts_with("https://"))
-    {
+    if frontend_url().starts_with("https://") {
         "; Secure"
     } else {
         ""
@@ -840,19 +718,22 @@ async fn accounts_webhook(
     let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return StatusCode::BAD_REQUEST;
     };
+    account_event(&s, &event)
+        .await
+        .unwrap_or_else(|status| status)
+}
+/// Everything one message changes is saved together with its id, or nothing is.
+async fn account_event(s: &AppState, event: &serde_json::Value) -> Result<StatusCode, StatusCode> {
     if event["app_id"].as_str() != Some(app_id().as_str()) {
-        return StatusCode::FORBIDDEN;
+        return Err(StatusCode::FORBIDDEN);
     }
-    let Some(event_id) = event["event_id"]
+    let event_id = event["event_id"]
         .as_str()
         .filter(|s| !s.is_empty() && s.len() <= 128)
-    else {
-        return StatusCode::BAD_REQUEST;
-    };
-    let _snapshot = s.persist_lock.lock().await;
-    let mut ids = s.account_event_ids.write().await;
-    if ids.contains(event_id) {
-        return StatusCode::NO_CONTENT;
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let mut tx = s.db.begin().await.map_err(catalog::Failed::from)?;
+    if !catalog::remember_event(&mut tx, event_id).await? {
+        return Ok(StatusCode::NO_CONTENT);
     }
     let data = &event["data"];
     // Session access is introspected on every request; delayed revocation notices cannot end a newer login.
@@ -860,189 +741,24 @@ async fn accounts_webhook(
         event["type"].as_str(),
         Some("account.id_changed" | "account.updated")
     ) {
-        let Some(account_uuid) = data["uuid"].as_str().filter(|id| {
-            Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == *id)
-        }) else {
-            return StatusCode::BAD_REQUEST;
-        };
-        let Some(occurred_at) = event["occurred_at"]
+        let account_uuid = data["uuid"]
+            .as_str()
+            .filter(|id| {
+                Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == *id)
+            })
+            .ok_or(StatusCode::BAD_REQUEST)?;
+        let occurred_at = event["occurred_at"]
             .as_str()
             .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
             .map(|time| time.with_timezone(&Utc))
-        else {
-            return StatusCode::BAD_REQUEST;
-        };
+            .ok_or(StatusCode::BAD_REQUEST)?;
         let public_id = data["new_id"]
             .as_str()
             .or_else(|| data["account"]["id"].as_str());
-        if let Some(public_id) = public_id.filter(|id| valid_account_id(id)) {
-            let mut updated = s.account_profile_updated_at.write().await;
-            if updated
-                .get(account_uuid)
-                .is_none_or(|last| occurred_at > *last)
-            {
-                for starter in s
-                    .starters
-                    .write()
-                    .await
-                    .values_mut()
-                    .filter(|x| x.owner_uuid == account_uuid)
-                {
-                    starter.owner = public_id.into();
-                }
-                for entry in s
-                    .blocks
-                    .write()
-                    .await
-                    .values_mut()
-                    .filter(|x| x.block.owner_uuid == account_uuid)
-                {
-                    entry.block.owner = public_id.into();
-                }
-                for discussion in s
-                    .discussions
-                    .write()
-                    .await
-                    .values_mut()
-                    .flatten()
-                    .filter(|x| x.author_uuid == account_uuid)
-                {
-                    discussion.author = public_id.into();
-                }
-                updated.insert(account_uuid.into(), occurred_at);
-            }
+        if let Some(public_id) = public_id.filter(|id| auth::valid_account_id(id)) {
+            catalog::rename_account(&mut tx, account_uuid, public_id, occurred_at).await?;
         }
     }
-    if ids.len() >= 4096
-        && let Some(old) = ids.iter().next().cloned()
-    {
-        ids.remove(&old);
-    }
-    ids.insert(event_id.into());
-    drop(ids);
-    if save_state_unlocked(&s).await.is_err() {
-        s.account_event_ids.write().await.remove(event_id);
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
-    StatusCode::NO_CONTENT
-}
-
-pub async fn run(bind: &str) -> Result<(), Box<dyn std::error::Error>> {
-    auth::validate_app_id(&app_id())?;
-    if let Ok(id) = std::env::var("BRIEFCASE_APP_ID") {
-        auth::validate_app_id(&id)?;
-    }
-    let mut state = seeded_state();
-    state.auth.load().await?;
-    if let Some(store) = store::Store::connect_from_env().await? {
-        let store = Arc::new(store);
-        if let Some(payload) = store.load().await? {
-            restore_state(&state, payload).await?;
-        }
-        state.store = Some(store);
-        persist_state_checked(&state).await?;
-    }
-    let listener = tokio::net::TcpListener::bind(bind).await?;
-    axum::serve(listener, router(state)).await?;
-    Ok(())
-}
-
-fn valid_account_id(id: &str) -> bool {
-    id.strip_prefix("c:")
-        .or_else(|| id.strip_prefix("si:"))
-        .is_some_and(|handle| {
-            (3..=30).contains(&handle.len())
-                && handle
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-        })
-}
-
-async fn restore_state(
-    s: &AppState,
-    payload: serde_json::Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut payload = payload;
-    if !payload.is_object() {
-        return Err("invalid starter snapshot".into());
-    }
-    // Explicit operator mapping only: never infer ownership from a mutable account handle.
-    let mapping: HashMap<String, serde_json::Value> = serde_json::from_str(
-        &std::env::var("STARTER_OWNER_MIGRATION").unwrap_or_else(|_| "{}".into()),
-    )?;
-    for (old, account) in &mapping {
-        let uuid = account["uuid"]
-            .as_str()
-            .ok_or("owner mapping requires uuid")?;
-        let parsed = Uuid::parse_str(uuid)?;
-        if parsed.is_nil() || parsed.to_string() != uuid {
-            return Err("owner mapping requires a canonical nonempty account UUID".into());
-        }
-        let id = account["id"]
-            .as_str()
-            .filter(|id| valid_account_id(id))
-            .ok_or("owner mapping requires a canonical Carbon or Silicon id")?;
-        if let Some(entries) = payload
-            .get_mut("starters")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for item in entries.values_mut().filter(|item| {
-                item["owner"] == *old && item["owner_uuid"].as_str().is_none_or(str::is_empty)
-            }) {
-                item["owner_uuid"] = json!(uuid);
-                item["owner"] = json!(id);
-            }
-        }
-        if let Some(entries) = payload
-            .get_mut("blocks")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            for entry in entries.values_mut() {
-                let item = &mut entry["block"];
-                if item["owner"] == *old && item["owner_uuid"].as_str().is_none_or(str::is_empty) {
-                    item["owner_uuid"] = json!(uuid);
-                    item["owner"] = json!(id);
-                }
-            }
-        }
-    }
-    let payload = namespaces::migrate(payload)?;
-    let object = payload.as_object().ok_or("invalid starter snapshot")?;
-    if let Some(value) = object.get("blocks") {
-        *s.blocks.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("starters") {
-        *s.starters.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("starter_aliases") {
-        *s.starter_aliases.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("versions") {
-        *s.versions.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("discussions") {
-        let discussions: HashMap<String, Vec<Discussion>> = serde_json::from_value(value.clone())?;
-        *s.discussions.write().await = discussions;
-    }
-    if let Some(value) = object.get("bundle_commits") {
-        *s.bundle_commits.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("account_event_ids") {
-        *s.account_event_ids.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("account_profile_updated_at") {
-        *s.account_profile_updated_at.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("briefcase_entries") {
-        *s.briefcase_entries.write().await = serde_json::from_value(value.clone())?;
-    }
-    if let Some(value) = object.get("bundles") {
-        let map: HashMap<String, String> = serde_json::from_value(value.clone())?;
-        let decoded = map
-            .into_iter()
-            .map(|(key, value)| BASE64.decode(value).map(|bytes| (key, bytes)))
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        *s.bundles.write().await = decoded;
-    }
-    Ok(())
+    tx.commit().await.map_err(catalog::Failed::from)?;
+    Ok(StatusCode::NO_CONTENT)
 }

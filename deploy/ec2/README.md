@@ -40,7 +40,7 @@ This changes the live API.
 
 ## Settings
 
-`install.sh` sets `STARTER_BIND` and `STARTER_FRONTEND_URL`. The rest comes from Secrets Manager. [The API's README](../../crates/api/README.md#settings) lists every name, and [ACCOUNTS.md](../../docs/ACCOUNTS.md) explains the Accounts setup.
+`install.sh` sets `STARTER_BIND`. The rest comes from Secrets Manager. The addresses of the website, Accounts and Briefcase have the right defaults, so they are set only to use others. [The API's README](../../crates/api/README.md#settings) lists every name, and [ACCOUNTS.md](../../docs/ACCOUNTS.md) explains the Accounts setup.
 
 ## Where data is kept
 
