@@ -148,11 +148,11 @@ impl TryFrom<StarterRow> for Starter {
 
 /// Everything this account may see, or everything public for an empty one.
 pub(crate) async fn starters(db: &PgPool, account_uuid: &str) -> Result<Vec<Starter>> {
-    sqlx::query_as::<_, StarterRow>(&format!(
+    sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {STARTER} FROM starters
          WHERE visibility = 'public' OR (owner_uuid <> '' AND owner_uuid = $1)
          ORDER BY id COLLATE \"C\""
-    ))
+    )))
     .bind(account_uuid)
     .fetch_all(db)
     .await?
@@ -165,10 +165,10 @@ pub(crate) async fn starter(db: &PgPool, id: &str) -> Result<Option<Starter>> {
     if id.contains('\0') {
         return Ok(None);
     }
-    sqlx::query_as::<_, StarterRow>(&format!(
+    sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {STARTER} FROM starters
          WHERE id = coalesce((SELECT starter_id FROM starter_aliases WHERE alias = $1), $1)"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -186,10 +186,10 @@ pub(crate) async fn aliases(db: &PgPool, starter_id: &str) -> Result<Vec<String>
 }
 /// False when the name is taken.
 async fn insert(db: &mut PgConnection, starter: &Starter) -> Result<bool> {
-    let added = sqlx::query(&format!(
+    let added = sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO starters ({STARTER}) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (id) DO NOTHING"
-    ))
+    )))
     .bind(&starter.id)
     .bind(&starter.name)
     .bind(&starter.description)
@@ -210,9 +210,9 @@ pub(crate) async fn create(db: &PgPool, starter: &Starter) -> Result<bool> {
     insert(&mut *db.acquire().await?, starter).await
 }
 pub(crate) async fn star(db: &PgPool, id: &str) -> Result<Option<Starter>> {
-    sqlx::query_as::<_, StarterRow>(&format!(
+    sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
         "UPDATE starters SET stars = stars + 1 WHERE id = $1 RETURNING {STARTER}"
-    ))
+    )))
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -235,9 +235,9 @@ pub(crate) async fn fork(
 ) -> Result<Option<Starter>> {
     let mut tx = db.begin().await?;
     // The lock keeps a push out until both halves are copied.
-    let Some(row) = sqlx::query_as::<_, StarterRow>(&format!(
+    let Some(row) = sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
         "SELECT {STARTER} FROM starters WHERE id = $1 FOR SHARE"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?

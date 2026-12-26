@@ -70,13 +70,13 @@ pub(crate) async fn list(db: &PgPool, account_uuid: &str) -> Result<Vec<Listed>>
         search_text: Option<String>,
         embedding: Option<Vec<f32>>,
     }
-    let rows: Vec<Row> = sqlx::query_as(&format!(
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {BLOCK}, v.search_text, v.embedding
          FROM blocks b LEFT JOIN LATERAL (
              SELECT search_text, embedding FROM block_versions
              WHERE block_id = b.id AND version = b.version ORDER BY position LIMIT 1) v ON true
          WHERE b.visibility = 'public' OR (b.owner_uuid <> '' AND b.owner_uuid = $1)"
-    ))
+    )))
     .bind(account_uuid)
     .fetch_all(db)
     .await?;
@@ -91,7 +91,7 @@ pub(crate) async fn list(db: &PgPool, account_uuid: &str) -> Result<Vec<Listed>>
         .collect()
 }
 pub(crate) async fn find(db: &PgPool, id: &str) -> Result<Option<Block>> {
-    sqlx::query_as::<_, BlockRow>(&format!("SELECT {BLOCK} FROM blocks b WHERE b.id = $1"))
+    sqlx::query_as::<_, BlockRow>(sqlx::AssertSqlSafe(format!("SELECT {BLOCK} FROM blocks b WHERE b.id = $1")))
         .bind(id)
         .fetch_optional(db)
         .await?
@@ -175,9 +175,9 @@ pub(crate) async fn save(db: &PgPool, block: &Block, new: Option<NewVersion>) ->
     .await?;
     let mut downloads = 0;
     if added.rows_affected() == 0 {
-        let previous: Block = sqlx::query_as::<_, BlockRow>(&format!(
+        let previous: Block = sqlx::query_as::<_, BlockRow>(sqlx::AssertSqlSafe(format!(
             "SELECT {BLOCK} FROM blocks b WHERE b.id = $1 FOR UPDATE"
-        ))
+        )))
         .bind(&block.id)
         .fetch_one(&mut *tx)
         .await?

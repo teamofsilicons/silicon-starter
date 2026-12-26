@@ -19,7 +19,10 @@ impl World {
     where
         T: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
     {
-        sqlx::query_scalar(sql).fetch_one(&self.new).await.unwrap()
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&self.new)
+            .await
+            .unwrap()
     }
     /// It must fail with these words, change nothing and give nothing private away.
     async fn refuses(&self, settings: &Settings, words: &str) {
@@ -39,9 +42,9 @@ async fn dump(pool: &PgPool) -> BTreeMap<String, String> {
             .unwrap();
     let mut all = BTreeMap::new();
     for table in tables {
-        let rows = sqlx::query_scalar(&format!(
+        let rows = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(string_agg(concat(t.ctid,t.xmin,t::text),E'\n' ORDER BY t::text),'') FROM {table} t"
-        ))
+        )))
         .fetch_one(pool)
         .await
         .unwrap();
@@ -457,7 +460,7 @@ async fn a_change_in_any_field_of_any_table_is_found() {
             .execute(&mut *tx)
             .await
             .unwrap();
-        let rows = sqlx::query(&change)
+        let rows = sqlx::query(sqlx::AssertSqlSafe(change.as_str()))
             .execute(&mut *tx)
             .await
             .expect(&change)

@@ -54,7 +54,7 @@ pub async fn test_pool() -> PgPool {
         .unwrap_or_else(|_| panic!("{TEST_URL_SETTING} must name a Postgres for tests"));
     let admin = connect(&url, 1).await.unwrap();
     let name = format!("starter_test_{}", uuid::Uuid::new_v4().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&admin)
         .await
         .unwrap();

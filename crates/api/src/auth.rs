@@ -1671,7 +1671,7 @@ mod tests {
         let (nonce, group) = begin().await.unwrap();
         two.login("slt_a", Some(&key()), None).await.unwrap();
         for table in ["auth_states", "auth_logins"] {
-            sqlx::query(&format!("UPDATE {table} SET expires_at=1"))
+            sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET expires_at=1")))
                 .execute(&one.db)
                 .await
                 .unwrap();
@@ -1679,7 +1679,7 @@ mod tests {
         begin().await.unwrap();
         assert!(two.browser_attempt(&nonce, &group).await.is_err());
         for (table, count) in [("auth_states", 1), ("auth_logins", 0), ("auth_sessions", 1)] {
-            let left: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            let left: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
                 .fetch_one(&one.db)
                 .await
                 .unwrap();

@@ -34,7 +34,7 @@ pub const TABLES: [&str; 18] = [
 ];
 pub async fn empty(tx: &mut Tx) -> Result<(), String> {
     // Without CASCADE, so that Postgres refuses instead of emptying a table that is not named here.
-    sqlx::query(&format!("TRUNCATE {} RESTART IDENTITY", TABLES.join(", ")))
+    sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {} RESTART IDENTITY", TABLES.join(", "))))
         .execute(&mut **tx)
         .await
         .map(|_| ())
@@ -516,7 +516,7 @@ async fn read_sign_ins(tx: &mut Tx, sealer: &Sealer, shape: &mut Shape) -> Resul
     }
     for (kind, table) in [(&LOGINS, "auth_logins"), (&STATES, "auth_states")] {
         let rows: Vec<(String, i64, Vec<u8>)> =
-            sqlx::query_as(&format!("SELECT key,expires_at,sealed FROM {table}"))
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT key,expires_at,sealed FROM {table}")))
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(|error| refused(kind.name, error))?;
