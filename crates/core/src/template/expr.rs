@@ -159,6 +159,17 @@ fn parts(source: &str) -> Result<Vec<Part>> {
     Ok(result)
 }
 
+pub(super) fn outside_and_inside(source: &str) -> Option<(String, Vec<String>)> {
+    let (mut outside, mut inside) = (String::new(), Vec::new());
+    for part in parts(source).ok()? {
+        match part {
+            Part::Text(text) => outside.push_str(&text),
+            Part::Cel(source) => inside.push(source),
+        }
+    }
+    Some((outside, inside))
+}
+
 pub(super) fn dynamic(value: &Value) -> bool {
     value.as_str().is_some_and(|s| {
         s.trim_start().starts_with('!')
@@ -182,7 +193,7 @@ pub(super) fn literal(source: &str) -> Result<Value> {
     Ok(value)
 }
 
-fn literal_candidate(source: &str) -> Option<Value> {
+pub(super) fn literal_candidate(source: &str) -> Option<Value> {
     let source = source.trim();
     // A quoted scalar or JSON collection is data; its braces are not CEL.
     if source.starts_with(['\'', '"', '['])

@@ -515,7 +515,7 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     if context.saved.is_none() {
         return Err("pushing requires a saved account; explicitly use starter context bind for this checkout".into());
     }
-    local::ensure_publishable_history(&root)?;
+    local::ensure_publishable_history(&root).map_err(templates::Message)?;
     templates::prepare_push(&root, &b.id)?;
     let yaml = local::validate_checkout(&root)?;
     let (path, commit) = local::bundle(&root)?;

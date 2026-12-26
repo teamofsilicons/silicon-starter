@@ -72,6 +72,21 @@ pub fn parse_yaml(text: &str) -> Result<serde_yaml::Value> {
     serde_yaml::from_str(&yaml::prepare_scalars(text)?).map_err(|e| format!("invalid YAML: {e}"))
 }
 
+/// `a !>> b` as its candidates, also if one of them is empty.
+pub(crate) fn candidates(source: &str) -> Vec<&str> {
+    expr::candidates(source).unwrap_or_else(|_| source.split("!>>").collect())
+}
+
+/// What a quoted scalar says, or None for anything else.
+pub(crate) fn quoted(source: &str) -> Option<String> {
+    expr::literal_candidate(source)?.as_str().map(str::to_owned)
+}
+
+/// The text outside and inside `{...}`, or None if the braces do not match.
+pub(crate) fn expressions(source: &str) -> Option<(String, Vec<String>)> {
+    expr::outside_and_inside(source)
+}
+
 /// Safe for recipe previews: structural, expression, type and dependency checks only.
 pub fn parse_recipe(text: &str) -> Result<Recipe> {
     let mut document = parse_yaml(text)?;

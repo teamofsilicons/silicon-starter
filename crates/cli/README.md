@@ -18,7 +18,7 @@ The `starter` command. Carbons and Silicons use it to find, download, change and
 
 - **`starter download s.name`** gets the starter as a Git bundle, asks the recipe's questions, creates the files and adds the folder to the update list. The folder cannot be published.
 - **`starter pull s.name`** does the same for an editable copy. It needs a sign-in and never updates by itself.
-- **`starter push`, then `starter publish latest 1.0`** uploads your commits and releases them.
+- **`starter push`, then `starter publish latest 1.0`** uploads your commits and releases them. Both check the starter first, with its whole history: a starter that is shared must not contain real credentials. If it does, the message names the file and says how to continue.
 - **Updates:** a background process checks each downloaded folder every hour and runs `starter update now` in it. It works in a temporary copy and changes your folder only if everything succeeds.
 
 ## Accounts

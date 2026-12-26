@@ -1,5 +1,8 @@
 //! Saved publication intent is immutable until explicit retry or local cancellation.
-use crate::session::{self, Result};
+use crate::{
+    session::{self, Result},
+    templates::Message,
+};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -61,6 +64,7 @@ pub async fn run(selector: &str, version: Option<&str>, notes: Option<&str>) -> 
             json!({"selector":selector,"version":version,"commit":commit,"notes":notes.unwrap_or("")}),
         )
     };
+    let saved = existing.is_some();
     let receipt = match (existing, body) {
         (Some(receipt), body) => {
             if receipt.api != snapshot.selection.api
@@ -83,6 +87,14 @@ pub async fn run(selector: &str, version: Option<&str>, notes: Option<&str>) -> 
         },
         (None, None) => return Err("there is no interrupted publication to retry".into()),
     };
+    // A new and a saved publication are checked alike, before anything is written or sent.
+    let commit = receipt.body["commit"].as_str().unwrap_or_default();
+    local::ensure_publishable_commit(&root, commit).map_err(|mut problem| {
+        if saved {
+            problem.push_str("\n`starter publish cancel` drops the saved publication.");
+        }
+        Message(problem)
+    })?;
     session::private_write(&path, &receipt)?;
     let response = snapshot
         .request(

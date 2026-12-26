@@ -15,6 +15,7 @@ The Rust library that the [API](../api/README.md) and the [CLI](../cli/README.md
 | `src/template/` | Reads a recipe (`.starterbase/starter.yaml`), works out the answers and creates the files. `expr.rs` runs expressions, `jinja.rs` checks templates, `yaml.rs` reads `!` commands |
 | `src/seed.rs` | Puts the created files into a project and keeps the owner's own edits |
 | `src/local.rs` | Git work and the list of folders that update themselves |
+| `src/credentials.rs` | Checks that no version of any file in a starter contains real credentials, before it is pushed or published |
 
 What happens when a recipe is used:
 
