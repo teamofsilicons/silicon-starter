@@ -1,0 +1,67 @@
+# Starter's API in pods
+
+Last updated: 2026-12-26
+
+## What this is
+
+A **pod** is one running copy of a program in its own small box. Kubernetes starts more copies when there is much to do and stops them again. This folder shows that the [Starter API](../../crates/api/README.md) can run that way: any copy answers any request, and nobody notices when one stops.
+
+It is not live yet. The live server is still the one in [`deploy/ec2`](../ec2/README.md).
+
+## How it works
+
+- The image from the [`Dockerfile`](../../Dockerfile) holds one program with three commands: `serve`, `migrate` and `move-data`. It also holds `git`, which reads the files of a starter out of its bundle.
+- Records are in Postgres, files in an S3 bucket. A copy keeps nothing: its disk is read-only except `/tmp`.
+- `migrate` prepares the tables. It runs once before an update. The server never changes tables by itself.
+- `/healthz` says that the program runs. `/readyz` says that its database answers.
+- On `SIGTERM`, `/readyz` says 503, running requests are finished, and the program ends within 25 seconds.
+- [`pod.yaml`](../pod.yaml) tells the infrastructure project what a copy needs.
+
+| File | What it does |
+| --- | --- |
+| `two-copies.sh` | Builds the image, starts two copies and checks that they work as one |
+| `two-copies/check.py` | The questions it asks |
+| `two-copies/neighbours.py` | Stands in for Accounts and Briefcase, so the test needs no sign-in |
+| `test.sh` | Runs `cargo test` with a Postgres of its own |
+
+## Run it on your computer
+
+You need Docker and git. From the top folder of the repo:
+
+```sh
+deploy/pods/two-copies.sh
+deploy/pods/test.sh -p silicon-starter-api --locked
+```
+
+Both remove everything they started. On GitHub, [`pod.yml`](../../.github/workflows/pod.yml) runs both for every push to `next/pods`.
+
+## What the test leaves out
+
+- Live connections and timed work: Starter has neither.
+- The real Accounts, Briefcase and Gemini.
+
+## Move the data of the former server
+
+The former server kept its catalogue in one row in Postgres, and sign-ins and unfinished publications in two encrypted files on its disk. `move-data` copies all of it and changes nothing in the old place.
+
+1. Run `migrate` on the new database.
+2. Stop the former server, so that nothing changes any more.
+3. Run `move-data` where it can read the two files. It needs the settings of the new server and these:
+
+   | Name | What it is |
+   | --- | --- |
+   | `STARTER_OLD_DATABASE_URL` | The former database. It may be the same as the new one |
+   | `STARTER_OLD_AUTH_FILE` | The former sign-in file. The file `<name>.features.sqlite` lies beside it |
+   | `STARTER_OWNER_MIGRATION` | Only if the former server used it |
+
+4. It compares every record and file with the original. It ends with "moved and compared", or with an error and nothing changed.
+5. Start the new server.
+
+You can run it as often as you like before the new server starts for the first time, for example to practise while the former one still runs. After that it refuses, because it would overwrite newer data.
+
+## Things that surprise people
+
+- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same as on the former server. With another one, nobody's sign-in can be read.
+- Times are saved as text. Postgres keeps six digits after the second, Starter shows up to nine.
+- Files in the bucket are named by their checksum and never deleted, also when a newer bundle replaces them.
+- In the test, each copy has its own stand-in for Accounts, because the server speaks plain HTTP only to its own computer.
