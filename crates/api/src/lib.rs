@@ -35,7 +35,6 @@ mod feature_routes;
 mod files;
 pub mod move_data;
 // Only `move-data` needs it: the server finds the names already moved.
-#[allow(dead_code)]
 mod namespaces;
 pub mod objects;
 pub mod seal;
