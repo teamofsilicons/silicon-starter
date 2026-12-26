@@ -402,8 +402,20 @@ async fn a_change_in_any_field_of_any_table_is_found() {
             (_, "uuid") => "gen_random_uuid()".into(),
             other => panic!("{other:?}"),
         };
-        let first =
-            format!("SELECT ctid FROM {table} WHERE {column} IS NOT NULL ORDER BY ctid LIMIT 1");
+        // An order can only change where a later record of the same list follows.
+        let which = if column == "position" {
+            let list = if table == "block_versions" {
+                "block_id"
+            } else {
+                "starter_id"
+            };
+            format!(
+                "EXISTS(SELECT 1 FROM {table} o WHERE o.{list}=t.{list} AND o.position>t.position)"
+            )
+        } else {
+            format!("{column} IS NOT NULL")
+        };
+        let first = format!("SELECT ctid FROM {table} t WHERE {which} ORDER BY ctid LIMIT 1");
         changes.push((
             table.clone(),
             format!("UPDATE {table} SET {column}={value} WHERE ctid=({first})"),

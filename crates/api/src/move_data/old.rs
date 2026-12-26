@@ -122,8 +122,9 @@ pub async fn read(settings: &Settings, sealer: &Sealer) -> Result<Old, String> {
     }
     match &settings.auth {
         Some(path) => {
-            let bytes = std::fs::read(path)
-                .map_err(|_| format!("The file named by {AUTH_FILE} cannot be read"))?;
+            let bytes = std::fs::read(path).map_err(|_| {
+                format!("The file named by {AUTH_FILE} is not there, or this user may not read it")
+            })?;
             marks
                 .files
                 .push((path.clone(), Some(super::shape::hash(&bytes))));
@@ -242,7 +243,7 @@ fn mark(path: &Path) -> Result<Option<String>, String> {
     copy(path, None)
 }
 fn copy(path: &Path, to: Option<&Path>) -> Result<Option<String>, String> {
-    let unreadable = |_| "An old file could not be read".to_owned();
+    let unreadable = |_| "An old file could not be read. May this user read it?".to_owned();
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -262,7 +263,7 @@ fn copy(path: &Path, to: Option<&Path>) -> Result<Option<String>, String> {
         if let Some(target) = &mut target {
             target
                 .write_all(&part[..size])
-                .map_err(|_| "The temporary copy cannot be written")?;
+                .map_err(|_| "The temporary copy cannot be written. The folder in TMPDIR needs room for the old publication file twice")?;
         }
     }
 }
@@ -283,7 +284,7 @@ impl Copy {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder
             .create(&folder)
-            .map_err(|_| "The temporary folder cannot be made")?;
+            .map_err(|_| "The temporary folder cannot be made. Name a folder for it in TMPDIR")?;
         let mut all = Self {
             folder,
             log: false,

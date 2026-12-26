@@ -433,7 +433,9 @@ impl AuthState {
                     && matches!(error.code.as_str(), "authorization_pending" | "slow_down");
                 if waiting || error.code == "accounts_connection_failed" {
                     // Accounts did not use it up, so it may be sent again.
-                    insist(|| self.release(&exchange)).await.map_err(failure)?;
+                    insist(|| self.release(&exchange, &receipt))
+                        .await
+                        .map_err(failure)?;
                 } else {
                     receipt.failed = true;
                     // Only spares others the waiting; the claim itself stays in any case.
@@ -509,9 +511,11 @@ impl AuthState {
         tx.commit().await.map_err(unavailable)?;
         Ok(true)
     }
-    /// Takes the claim back, in the same order of tables as `claim`.
-    async fn release(&self, exchange: &Exchange) -> Result<(), String> {
+    /// Takes this claim back, in the same order of tables as `claim`. Another request may have made its
+    /// own claim since, and that one stays.
+    async fn release(&self, exchange: &Exchange, receipt: &LoginReceipt) -> Result<(), String> {
         let mut tx = self.db.begin().await.map_err(unavailable)?;
+        let mut state = None;
         if let Secret::Code { state: key, .. } = &exchange.secret {
             let sealed: Option<Vec<u8>> =
                 sqlx::query_scalar("SELECT sealed FROM auth_states WHERE key=$1 FOR UPDATE")
@@ -519,17 +523,30 @@ impl AuthState {
                     .fetch_optional(&mut *tx)
                     .await
                     .map_err(unavailable)?;
-            if let Some(mut state) =
-                sealed.and_then(|sealed| self.open::<LoginState>("auth_states", key, &sealed))
-            {
-                state.receipt = None;
-                sqlx::query("UPDATE auth_states SET sealed=$2 WHERE key=$1")
-                    .bind(key)
-                    .bind(self.seal("auth_states", key, &state)?)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(unavailable)?;
-            }
+            state = sealed
+                .and_then(|sealed| self.open::<LoginState>("auth_states", key, &sealed))
+                .map(|state| (key, state));
+        }
+        let sealed: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT sealed FROM auth_logins WHERE key=$1 FOR UPDATE")
+                .bind(&exchange.key)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        let ours = sealed
+            .and_then(|sealed| self.open::<LoginReceipt>("auth_logins", &exchange.key, &sealed))
+            .is_some_and(|saved| saved.session == receipt.session);
+        if !ours {
+            return Ok(());
+        }
+        if let Some((key, mut state)) = state {
+            state.receipt = None;
+            sqlx::query("UPDATE auth_states SET sealed=$2 WHERE key=$1")
+                .bind(key)
+                .bind(self.seal("auth_states", key, &state)?)
+                .execute(&mut *tx)
+                .await
+                .map_err(unavailable)?;
         }
         sqlx::query("DELETE FROM auth_logins WHERE key=$1")
             .bind(&exchange.key)
@@ -800,9 +817,9 @@ impl AuthState {
     /// saved whatever the client does. `false` if somebody else has the claim.
     async fn renew(self, accounts: Accounts, key: String, saved: Saved) -> Result<bool, String> {
         let mut session = saved.session;
-        if !self.claim_session(&key, &saved.sealed).await? {
+        let Some(claim) = self.claim_session(&key, &saved.sealed).await? else {
             return Ok(false);
-        }
+        };
         let pair = match accounts.refresh(&session.tokens.refresh_token).await {
             Ok(pair) => pair,
             Err(error) if error.code == "invalid_grant" => {
@@ -812,7 +829,7 @@ impl AuthState {
             Err(error) => {
                 // Only when nothing was sent may the same token be used again.
                 let unsent = error.code == "accounts_connection_failed";
-                self.end_claim(&key, !unsent).await?;
+                self.end_claim(&key, claim, !unsent).await?;
                 return Err(error.into());
             }
         };
@@ -829,7 +846,7 @@ impl AuthState {
         let next = match next {
             Ok(next) => next,
             Err(error) => {
-                self.end_claim(&key, true).await?;
+                self.end_claim(&key, claim, true).await?;
                 return Err(error);
             }
         };
@@ -841,11 +858,12 @@ impl AuthState {
         insist(|| async {
             sqlx::query(
                 "UPDATE auth_sessions SET sealed=$2,expires_at=$3,refresh_started=false,\
-                 refresh_until=0 WHERE key=$1",
+                 refresh_until=0 WHERE key=$1 AND refresh_until=$4",
             )
             .bind(&key)
             .bind(&sealed)
             .bind(session.tokens.expires_at)
+            .bind(claim)
             .execute(&self.db)
             .await
             .map(|_| ())
@@ -855,30 +873,34 @@ impl AuthState {
         Ok(true)
     }
     /// Only one copy gets it, and only while the tokens are still these. A claim that ran out without
-    /// a result is not free again: its token may be used up.
-    async fn claim_session(&self, key: &str, sealed: &[u8]) -> Result<bool, String> {
-        let claimed = sqlx::query(
+    /// a result is not free again: its token may be used up. The number is the claim's own end; a
+    /// change that is saved a second time, because its answer was lost, cannot touch a later claim.
+    async fn claim_session(&self, key: &str, sealed: &[u8]) -> Result<Option<i64>, String> {
+        sqlx::query_scalar(
             "UPDATE auth_sessions SET refresh_started=true,\
              refresh_until=extract(epoch FROM now())::bigint+$3 \
-             WHERE key=$1 AND sealed=$2 AND NOT refresh_started",
+             WHERE key=$1 AND sealed=$2 AND NOT refresh_started RETURNING refresh_until",
         )
         .bind(key)
         .bind(sealed)
         .bind(CLAIM_SECONDS)
-        .execute(&self.db)
+        .fetch_optional(&self.db)
         .await
-        .map_err(unavailable)?;
-        Ok(claimed.rows_affected() == 1)
+        .map_err(unavailable)
     }
-    async fn end_claim(&self, key: &str, lost: bool) -> Result<(), String> {
+    async fn end_claim(&self, key: &str, claim: i64, lost: bool) -> Result<(), String> {
         insist(|| async {
-            sqlx::query("UPDATE auth_sessions SET refresh_started=$2,refresh_until=0 WHERE key=$1")
-                .bind(key)
-                .bind(lost)
-                .execute(&self.db)
-                .await
-                .map(|_| ())
-                .map_err(unavailable)
+            sqlx::query(
+                "UPDATE auth_sessions SET refresh_started=$2,refresh_until=0 \
+                 WHERE key=$1 AND refresh_until=$3",
+            )
+            .bind(key)
+            .bind(lost)
+            .bind(claim)
+            .execute(&self.db)
+            .await
+            .map(|_| ())
+            .map_err(unavailable)
         })
         .await
     }
@@ -1015,14 +1037,19 @@ impl AuthState {
     /// The claim of a refresh also keeps one out while the token is revoked. `false` if the session
     /// has changed since it was read.
     async fn end(self, accounts: Accounts, key: String, saved: Saved) -> Result<bool, String> {
-        let lost = saved.refresh == Refresh::Lost;
-        if !lost && !self.claim_session(&key, &saved.sealed).await? {
-            return Ok(false);
+        let mut claim = None;
+        if saved.refresh != Refresh::Lost {
+            claim = self.claim_session(&key, &saved.sealed).await?;
+            if claim.is_none() {
+                return Ok(false);
+            }
         }
         if saved.session.issued_by(&accounts)
             && let Err(error) = accounts.revoke(&saved.session.tokens.refresh_token).await
         {
-            self.end_claim(&key, lost).await?;
+            if let Some(claim) = claim {
+                self.end_claim(&key, claim, false).await?;
+            }
             return Err(error.into());
         }
         self.delete_session(&key).await?;
@@ -1554,11 +1581,13 @@ mod tests {
         let id = one.login("slt_a", Some(&key()), None).await.unwrap();
         // Another copy has just begun, and finishes a moment later.
         let saved = one.session(&hash(&id)).await.unwrap().unwrap();
-        assert!(one.claim_session(&hash(&id), &saved.sealed).await.unwrap());
-        assert!(!two.claim_session(&hash(&id), &saved.sealed).await.unwrap());
+        let claim = one.claim_session(&hash(&id), &saved.sealed).await;
+        let claim = claim.unwrap().unwrap();
+        let second = two.claim_session(&hash(&id), &saved.sealed).await;
+        assert!(second.unwrap().is_none());
         let (waited, _) = tokio::join!(two.get(&id), async {
             sleep(Duration::from_millis(500)).await;
-            one.end_claim(&hash(&id), false).await.unwrap();
+            one.end_claim(&hash(&id), claim, false).await.unwrap();
         });
         assert!(waited.unwrap().is_some());
         // Another copy died after it had sent the token.
