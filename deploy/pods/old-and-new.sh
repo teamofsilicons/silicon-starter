@@ -22,6 +22,7 @@ failed() {
   echo "FAILED. The last lines of each server:"
   for n in old copy-1 copy-2; do docker logs --tail 15 "$id-$n" 2>&1 | cut -c1-300 || true; done
 }
+# shellcheck disable=SC2154 # set in the trap itself
 trap 'code=$?; [ "$code" = 0 ] || failed; clean; exit "$code"' EXIT
 
 mkdir "$work/old"
