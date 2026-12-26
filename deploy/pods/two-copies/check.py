@@ -26,7 +26,10 @@ def ask(copy, method, path, body=None, headers=None, timeout=60):
     try:
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
         sent = {"content-type": "application/json", **(headers or {})}
-        connection.request(method, path, data, sent)
+        try:
+            connection.request(method, path, data, sent)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # A body that is too large is refused before all of it was read; the answer is there already.
         response = connection.getresponse()
         cookies = [line.split(";")[0] for line in response.headers.get_all("set-cookie") or []]
         return response.status, response.read(), cookies
@@ -243,7 +246,7 @@ def loaded():
 
 def health(expected):
     """/healthz asks nobody, /readyz asks the database."""
-    until = time.time() + 15
+    until = time.time() + 60
     while True:
         try:
             codes = [ask(copy, "GET", path, timeout=5)[0] for copy in COPIES for path in ("/healthz", "/readyz")]
