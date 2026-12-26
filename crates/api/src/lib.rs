@@ -435,6 +435,8 @@ async fn bundle_bytes(s: &AppState, file: &Stored) -> Result<Vec<u8>, StatusCode
 /// Browsers ask again without being told to, and then a download would not count. So they do not keep
 /// it; the CLI names the commit that it installed.
 const NOT_KEPT: &str = "no-store";
+/// A browser may keep it for itself, but asks every time whether it may still have it.
+const ALWAYS_ASK: &str = "private, no-cache";
 /// An answer that a client can ask for again with `If-None-Match`.
 fn tagged(tag: &str, keep: &'static str, value: impl serde::Serialize) -> Response {
     ([("etag", tag), ("cache-control", keep)], Json(value)).into_response()
@@ -514,8 +516,8 @@ async fn files(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Result<Json<files::RepositoryFiles>, (StatusCode, Json<serde_json::Value>)> {
-    let Json(starter) = show(State(s.clone()), headers, Path(id))
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let Json(starter) = show(State(s.clone()), headers.clone(), Path(id))
         .await
         .map_err(|status| {
             let error = if status == StatusCode::NOT_FOUND {
@@ -527,8 +529,15 @@ async fn files(
         })?;
     let pushed = catalog::bundle(&s.db, &starter.id).await?;
     let Some(file) = pushed.file else {
-        return Ok(Json(files::draft(starter.yaml)));
+        return Ok(Json(files::draft(starter.yaml)).into_response());
     };
+    let commit = pushed.commit.unwrap_or_default();
+    // With the version of this program: a later one may read more out of the same files.
+    let version = env!("CARGO_PKG_VERSION");
+    let tag = format!("\"{commit}-{}-{version}\"", file.sha256);
+    if let Some(answer) = not_modified(&headers, &tag, ALWAYS_ASK) {
+        return Ok(answer);
+    }
     let turn = files::turn().await;
     let bundle = bundle_bytes(&s, &file).await.map_err(|status| {
         (
@@ -536,7 +545,6 @@ async fn files(
             Json(json!({"error":"the repository could not be read; try again"})),
         )
     })?;
-    let commit = pushed.commit.unwrap_or_default();
     files::read_bundle(turn, bundle, commit)
         .await
         .map_err(|_| {
@@ -545,7 +553,7 @@ async fn files(
                 Json(json!({"error":"repository read failed"})),
             )
         })?
-        .map(Json)
+        .map(|files| tagged(&tag, ALWAYS_ASK, files))
         .map_err(|error| {
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
