@@ -249,7 +249,7 @@ mod tests {
                     .await
                     .unwrap();
             assert_eq!(threads[0].starter_id, "s.udd");
-            let Json(download) = archive(
+            let answer = archive(
                 State(state.clone()),
                 HeaderMap::new(),
                 Path(id.into()),
@@ -257,6 +257,7 @@ mod tests {
             )
             .await
             .unwrap();
+            let download = testing::body(answer).await;
             assert_eq!(download["id"], "s.udd");
             assert_eq!(download["bundle_base64"], BASE64.encode(b"original bundle"));
         }

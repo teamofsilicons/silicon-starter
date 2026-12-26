@@ -31,7 +31,7 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 | `GET /api/v1/search?q=` | Searches all four kinds |
 | `GET`, `POST /api/v1/starters` | Lists or creates starters |
 | `GET /api/v1/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
-| `GET /api/v1/starters/{id}/archive` | Downloads it as a Git bundle. `/download` does the same |
+| `GET /api/v1/starters/{id}/archive` | Downloads it as a Git bundle. `/download` does the same. The answer has an `ETag`, the commit. Sent back as `If-None-Match`, it gives 304 without a body, and no download is counted |
 | `POST /api/v1/starters/{id}/push`, `/publish` | Uploads new commits, or releases a version. Owner only |
 | `POST /api/v1/starters/{id}/star`, `/fork`, `/discussions` | Stars, copies or comments. Needs a sign-in |
 | `GET`, `POST /api/v1/blocks` | Lists or publishes genes, ISIs and functions |
@@ -84,7 +84,7 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 
 ## Where data is kept
 
-- **PostgreSQL:** the catalog, all sign-ins and the progress of each publication. Sign-ins and progress are encrypted.
+- **PostgreSQL:** the catalog with the embeddings that search needs, all sign-ins and the progress of each publication. Sign-ins and progress are encrypted.
 - **S3 bucket:** Git bundles, contents of blocks, and publications on their way to Briefcase (encrypted). A file is named by its checksum and never deleted.
 - **Briefcase:** a copy of every published block and public release, in the publisher's own account.
 

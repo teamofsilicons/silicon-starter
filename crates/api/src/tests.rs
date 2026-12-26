@@ -1,6 +1,6 @@
 //! The routes, mostly on two servers that share only the database and the bucket.
 use crate::{
-    testing::{ALICE, BOB, another_copy, copies, downloads, headers, sql, state},
+    testing::{ALICE, BOB, another_copy, body, copies, downloads, headers, sql, state},
     *,
 };
 use chrono::DateTime;
@@ -107,9 +107,10 @@ async fn what_one_copy_saves_the_other_has_at_once() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!((copy.stars, copy.owner.as_str()), (0, "c:bob"));
     for name in ["s.udd", &copy.id] {
-        let Json(got) = archive(on(&here), HeaderMap::new(), id(name), nothing())
+        let answer = archive(on(&here), HeaderMap::new(), id(name), nothing())
             .await
             .unwrap();
+        let got = body(answer).await;
         assert_eq!(got["bundle_base64"], BASE64.encode(b"\0bundle"));
         assert_eq!(got["commit"], "a".repeat(40));
         assert_eq!(downloads(&there, name).await, 1);
@@ -231,6 +232,48 @@ async fn a_download_without_its_file_is_not_counted() {
         .unwrap();
     let failed = archive(on(&s), HeaderMap::new(), id("s.udd"), nothing()).await;
     assert_eq!(failed.unwrap_err(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_unchanged_starter_is_not_sent_again() {
+    let s = state().await;
+    pushed(&s, "s.udd", Visibility::Private, b"bundle").await;
+    let ask = async |account: &str, known: Option<&str>, reference: Option<&str>| {
+        let mut headers = headers(account);
+        if let Some(known) = known {
+            headers.insert("if-none-match", known.parse().unwrap());
+        }
+        let query = reference.map(|r| ("ref".to_owned(), r.to_owned()));
+        archive(
+            on(&s),
+            headers,
+            id("s.udd"),
+            Query(query.into_iter().collect()),
+        )
+        .await
+    };
+    let full = ask(ALICE, None, None).await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    let tag = full.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(tag, format!("\"{}\"", "a".repeat(40)));
+    assert_eq!(full.headers()["cache-control"], "no-store");
+    // From now on the file is not needed: the bucket is not even asked.
+    sql(&s, "UPDATE starter_bundles SET sha256 = repeat('0', 64)").await;
+    for known in [tag.clone(), format!("\"other\", W/{tag}"), "*".into()] {
+        let same = ask(ALICE, Some(&known), None).await.unwrap();
+        assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(same.headers()["etag"], tag.as_str());
+        let bytes = axum::body::to_bytes(same.into_body(), 9).await.unwrap();
+        assert!(bytes.is_empty());
+    }
+    assert_eq!(downloads(&s, "s.udd").await, 1);
+    // The permission comes first, and another version is another answer.
+    let hidden = ask(BOB, Some(&tag), None).await;
+    assert_eq!(hidden.unwrap_err(), StatusCode::NOT_FOUND);
+    let gone = ask(ALICE, Some("*"), Some("9.9")).await;
+    assert_eq!(gone.unwrap_err(), StatusCode::NOT_FOUND);
+    let other = ask(ALICE, Some(&tag), Some(&"b".repeat(40))).await;
+    assert_eq!(other.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

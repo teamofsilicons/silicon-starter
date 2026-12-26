@@ -73,6 +73,10 @@ pub(crate) async fn copies() -> (AppState, AppState) {
         on(another_copy(&db, 2), objects),
     )
 }
+pub(crate) async fn body(answer: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX);
+    serde_json::from_slice(&bytes.await.unwrap()).unwrap()
+}
 pub(crate) async fn sql(s: &AppState, statement: &'static str) {
     sqlx::query(statement).execute(&s.db).await.unwrap();
 }

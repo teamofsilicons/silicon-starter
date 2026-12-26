@@ -668,15 +668,17 @@ async fn pull(
     } else {
         session::current()?.clone()
     };
-    let archive = context
-        .request(
-            &format!("/api/v1/starters/{id}/archive{query}"),
-            Method::GET,
-            None,
-            None,
-            !download,
-        )
-        .await?;
+    // An update tells the server what is installed; most of the time there is nothing newer.
+    let known = (existing && download && reference.is_none())
+        .then(|| installed_commit(&target))
+        .flatten();
+    let path = format!("/api/v1/starters/{id}/archive{query}");
+    let Some(archive) = context
+        .get_newer(&path, !download, known.as_deref())
+        .await?
+    else {
+        return already_up_to_date(&target, id, &known.unwrap_or_default());
+    };
     let canonical_id = response_starter_id(&archive, id)?;
     let temp = templates::Temporary::new("archive.bundle");
     fs::write(
@@ -812,6 +814,37 @@ fn response_starter_id(
     Ok(canonical)
 }
 
+/// The commit an installed starter came from.
+fn installed_commit(target: &Path) -> Option<String> {
+    let commit = if templates::exists(target) {
+        silicon_starter_core::seed::load_state(target)
+            .ok()??
+            .revision
+    } else {
+        local::head(target).ok()?
+    };
+    local::is_hex_commit(&commit).then_some(commit)
+}
+/// Ends an update like any other, without having downloaded what is installed already.
+fn already_up_to_date(
+    target: &Path,
+    id: &str,
+    commit: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let target = target.canonicalize()?;
+    let mut binding = local::load_binding(&target)?;
+    local::ensure_main(&target)?;
+    if binding.mode == Mode::Development {
+        return Err(
+            "this is a developer checkout; use --dir to create a separate, unpushable download"
+                .into(),
+        );
+    }
+    binding.pinned = None;
+    local::save_binding(&target, &binding)?;
+    println!("{id} is already up to date at {commit}");
+    Ok(())
+}
 fn pause_updates(target: &Path, binding: &Binding) -> Result<(), Box<dyn std::error::Error>> {
     local::register_checkout(target, binding, false)?;
     Ok(())

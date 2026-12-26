@@ -230,6 +230,40 @@ impl Snapshot {
         key: Option<&str>,
         required: bool,
     ) -> Result<Value> {
+        self.request_unless(path, method, body, key, required, None)
+            .await
+    }
+    /// A read that the server may leave out: None when `known` is still the newest commit.
+    pub async fn get_newer(
+        &self,
+        path: &str,
+        required: bool,
+        known: Option<&str>,
+    ) -> Result<Option<Value>> {
+        let answer = self
+            .request_unless(path, Method::GET, None, None, required, known)
+            .await;
+        match answer {
+            Err(error)
+                if known.is_some()
+                    && error
+                        .downcast_ref::<HttpError>()
+                        .is_some_and(|error| error.status == 304) =>
+            {
+                Ok(None)
+            }
+            answer => answer.map(Some),
+        }
+    }
+    async fn request_unless(
+        &self,
+        path: &str,
+        method: Method,
+        body: Option<Value>,
+        key: Option<&str>,
+        required: bool,
+        known: Option<&str>,
+    ) -> Result<Value> {
         if required && self.saved.is_none() {
             return Err(
                 "not authenticated; run starter login for browser approval, or starter login --slt <SLT>".into(),
@@ -238,7 +272,7 @@ impl Snapshot {
         if self.saved.is_some() {
             self.check_current()?;
         }
-        let value = send(
+        let value = send_unless(
             &self.selection.api,
             path,
             method,
@@ -246,6 +280,7 @@ impl Snapshot {
             self.saved.as_ref().map(|saved| saved.session_id.as_str()),
             self.saved.as_ref().map(|saved| saved.context_id.as_str()),
             key,
+            known,
         )
         .await?;
         if self.saved.is_some() {
@@ -285,6 +320,19 @@ pub async fn send(
     context_id: Option<&str>,
     key: Option<&str>,
 ) -> Result<Value> {
+    send_unless(api, path, method, body, session, context_id, key, None).await
+}
+#[allow(clippy::too_many_arguments)]
+async fn send_unless(
+    api: &str,
+    path: &str,
+    method: Method,
+    body: Option<Value>,
+    session: Option<&str>,
+    context_id: Option<&str>,
+    key: Option<&str>,
+    known: Option<&str>,
+) -> Result<Value> {
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(45))
@@ -298,6 +346,9 @@ pub async fn send(
     }
     if let Some(key) = key {
         request = request.header("Idempotency-Key", key);
+    }
+    if let Some(known) = known {
+        request = request.header("If-None-Match", format!("\"{known}\""));
     }
     if let Some(body) = body {
         request = request.json(&body);
@@ -692,5 +743,49 @@ pub fn remove(path: &Path) -> Result<()> {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+
+    #[tokio::test]
+    async fn an_installed_commit_is_not_downloaded_again() {
+        let newest = "a".repeat(40);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let api = format!("http://{}", server.local_addr().unwrap());
+        let tag = format!("\"{newest}\"");
+        std::thread::spawn(move || {
+            for client in server.incoming() {
+                let mut client = client.unwrap();
+                let known = BufReader::new(&client)
+                    .lines()
+                    .map_while(|line| line.ok())
+                    .take_while(|line| !line.is_empty())
+                    .any(|line| {
+                        line.to_lowercase().starts_with("if-none-match:") && line.ends_with(&tag)
+                    });
+                let answer = if known {
+                    format!("HTTP/1.1 304 Not Modified\r\netag: {tag}\r\n\r\n")
+                } else {
+                    "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}".into()
+                };
+                client.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let context = Snapshot {
+            selection: Selection {
+                api,
+                profile: "default".into(),
+                dir: PathBuf::new(),
+            },
+            saved: None,
+        };
+        let get = async |known: Option<&str>| context.get_newer("/archive", false, known).await;
+        assert!(get(Some(&newest)).await.unwrap().is_none());
+        assert!(get(Some(&"b".repeat(40))).await.unwrap().is_some());
+        assert!(get(None).await.unwrap().is_some());
     }
 }

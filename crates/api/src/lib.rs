@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, Query, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
     routing::{get, post},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -432,12 +432,34 @@ async fn bundle_bytes(s: &AppState, file: &Stored) -> Result<Vec<u8>, StatusCode
     }
     s.objects.get(Kind::Bundle, file).await.map_err(no_file)
 }
+/// Browsers ask again without being told to, and then a download would not count. So they do not keep
+/// it; the CLI names the commit that it installed.
+const NOT_KEPT: &str = "no-store";
+/// An answer that a client can ask for again with `If-None-Match`.
+fn tagged(tag: &str, keep: &'static str, value: impl serde::Serialize) -> Response {
+    ([("etag", tag), ("cache-control", keep)], Json(value)).into_response()
+}
+/// 304 when the client already has the answer with this tag. Only after all permission checks: who
+/// may not see something must not hear whether it has changed.
+fn not_modified(headers: &HeaderMap, tag: &str, keep: &'static str) -> Option<Response> {
+    headers
+        .get_all("if-none-match")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|known| known == "*" || known.strip_prefix("W/").unwrap_or(known) == tag)
+        .then(|| {
+            let headers = [("etag", tag), ("cache-control", keep)];
+            (StatusCode::NOT_MODIFIED, headers).into_response()
+        })
+}
 async fn archive(
     State(s): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<HashMap<String, String>>,
-) -> Result<Json<serde_json::Value>, StatusCode> {
+) -> Result<Response, StatusCode> {
     if matches!(
         headers.get("x-starter-mode").and_then(|v| v.to_str().ok()),
         Some("pull" | "dev")
@@ -447,7 +469,7 @@ async fn archive(
     {
         authenticated_session(&s, &headers).await?;
     }
-    let Json(visible) = show(State(s.clone()), headers, Path(id)).await?;
+    let Json(visible) = show(State(s.clone()), headers.clone(), Path(id)).await?;
     let id = visible.id;
     let bundle = catalog::bundle(&s.db, &id).await?;
     let file = bundle
@@ -467,16 +489,24 @@ async fn archive(
     if !silicon_starter_core::local::is_hex_commit(&commit) {
         return Err(StatusCode::NOT_FOUND);
     }
+    let tag = format!("\"{commit}\"");
+    if let Some(answer) = not_modified(&headers, &tag, NOT_KEPT) {
+        return Ok(answer);
+    }
     let bundle = bundle_bytes(&s, &file).await?;
     // Only a download that can be handed out is counted.
     if !catalog::count_download(&s.db, &id).await? {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Json(json!({
-        "id": id,
-        "bundle_base64": BASE64.encode(bundle),
-        "commit": commit
-    })))
+    Ok(tagged(
+        &tag,
+        NOT_KEPT,
+        json!({
+            "id": id,
+            "bundle_base64": BASE64.encode(bundle),
+            "commit": commit
+        }),
+    ))
 }
 
 /// Browse the stored commit without checking out repository content.
