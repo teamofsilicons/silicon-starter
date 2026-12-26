@@ -34,11 +34,14 @@ pub const TABLES: [&str; 18] = [
 ];
 pub async fn empty(tx: &mut Tx) -> Result<(), String> {
     // Without CASCADE, so that Postgres refuses instead of emptying a table that is not named here.
-    sqlx::query(sqlx::AssertSqlSafe(format!("TRUNCATE {} RESTART IDENTITY", TABLES.join(", "))))
-        .execute(&mut **tx)
-        .await
-        .map(|_| ())
-        .map_err(|error| refused("The new tables could not be emptied", error))
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "TRUNCATE {} RESTART IDENTITY",
+        TABLES.join(", ")
+    )))
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+    .map_err(|error| refused("The new tables could not be emptied", error))
 }
 /// Postgres repeats values in its messages, so only the code of the problem goes on.
 fn refused(what: &str, error: sqlx::Error) -> String {
@@ -515,11 +518,12 @@ async fn read_sign_ins(tx: &mut Tx, sealer: &Sealer, shape: &mut Shape) -> Resul
         shape.add(&SESSIONS, key, record)?;
     }
     for (kind, table) in [(&LOGINS, "auth_logins"), (&STATES, "auth_states")] {
-        let rows: Vec<(String, i64, Vec<u8>)> =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT key,expires_at,sealed FROM {table}")))
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|error| refused(kind.name, error))?;
+        let rows: Vec<(String, i64, Vec<u8>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT key,expires_at,sealed FROM {table}"
+        )))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| refused(kind.name, error))?;
         for (key, expires_at, sealed) in rows {
             let record = open(kind, table, &key, &sealed)?;
             if record["expires_at"] != json!(expires_at) {

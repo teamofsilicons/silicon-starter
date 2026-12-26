@@ -91,12 +91,14 @@ pub(crate) async fn list(db: &PgPool, account_uuid: &str) -> Result<Vec<Listed>>
         .collect()
 }
 pub(crate) async fn find(db: &PgPool, id: &str) -> Result<Option<Block>> {
-    sqlx::query_as::<_, BlockRow>(sqlx::AssertSqlSafe(format!("SELECT {BLOCK} FROM blocks b WHERE b.id = $1")))
-        .bind(id)
-        .fetch_optional(db)
-        .await?
-        .map(TryInto::try_into)
-        .transpose()
+    sqlx::query_as::<_, BlockRow>(sqlx::AssertSqlSafe(format!(
+        "SELECT {BLOCK} FROM blocks b WHERE b.id = $1"
+    )))
+    .bind(id)
+    .fetch_optional(db)
+    .await?
+    .map(TryInto::try_into)
+    .transpose()
 }
 /// Oldest first.
 pub(crate) async fn versions(db: &PgPool, id: &str) -> Result<Vec<BlockVersion>> {
