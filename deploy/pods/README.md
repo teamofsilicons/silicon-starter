@@ -57,6 +57,7 @@ The former server kept its catalogue in one row in Postgres, and sign-ins and un
    | `STARTER_OLD_DATABASE_URL` | The former database. It may be the same as the new one |
    | `STARTER_OLD_AUTH_FILE` | The former sign-in file. The file `<name>.features.sqlite` lies beside it |
    | `STARTER_OWNER_MIGRATION` | Only if the former server used it |
+   | `STARTER_OLD_ACCOUNTS_URL` | Only if the former server used another Accounts than `https://backend.accounts.teamofsilicons.com` |
 
 4. It compares every record and file with the original. It ends with "moved and compared", or with an error and nothing changed.
 5. Start the new server.
@@ -78,6 +79,7 @@ To practise with a copy of the real data:
 ## Things that surprise people
 
 - Keep `STARTER_AUTH_ENCRYPTION_KEY` the same as on the former server. With another one, nobody's sign-in can be read, and everybody has to sign in again.
+- A sign-in counts only for the Accounts it came from. If `SILICON_ACCOUNTS_BACKEND_URL` is anything else than `https://backend.accounts.teamofsilicons.com`, everybody who came over from the former server has to sign in again.
 - Times are saved as text. Postgres keeps six digits after the second, Starter shows up to nine.
 - Files in the bucket are named by their checksum and never deleted, also when a newer bundle replaces them.
 - A new API call without a case in `calls.py` makes the test fail. That is on purpose.

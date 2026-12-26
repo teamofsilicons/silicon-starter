@@ -874,6 +874,22 @@ async fn a_forgotten_or_missing_source_is_never_nothing_to_move() {
 }
 
 #[tokio::test]
+async fn an_unsafe_address_of_the_former_accounts_is_refused() {
+    let world = World::new().await;
+    for (value, stays) in [
+        (
+            "https://accounts.example/",
+            Some("https://accounts.example"),
+        ),
+        ("", None),
+    ] {
+        let settings = world.settings_with(&[(ACCOUNTS, value)]);
+        assert_eq!(settings.accounts.as_deref(), stays);
+    }
+    let error = world.try_settings(&[(ACCOUNTS, "http://accounts.example")]);
+    assert!(error.err().unwrap().starts_with(ACCOUNTS));
+}
+#[tokio::test]
 async fn another_key_or_another_file_stops_it() {
     let mut world = World::new().await;
     world.sealer = Sealer::new([1; 32]);

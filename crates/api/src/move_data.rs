@@ -19,6 +19,8 @@ use crate::{
     seal::Sealer,
 };
 use catalogue::File;
+#[cfg(test)]
+pub(crate) use old::ACCOUNTS;
 use old::{Old, Settings};
 use serde_json::json;
 use shape::{Line, Records};

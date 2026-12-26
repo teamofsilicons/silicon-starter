@@ -50,8 +50,14 @@ const STATE: Fields = &[
     ("accounts", MaybeText),
 ];
 
-/// Expired entries are moved too; the server removes them when it always did.
-pub fn read(bytes: &[u8], sealer: &seal::Sealer, shape: &mut Shape) -> Result<(), String> {
+/// Expired entries are moved too; the server removes them when it always did. `accounts` is written
+/// into the entries that do not say which Accounts they belong to.
+pub fn read(
+    bytes: &[u8],
+    sealer: &seal::Sealer,
+    accounts: Option<&str>,
+    shape: &mut Shape,
+) -> Result<(), String> {
     let sealed = bytes
         .strip_prefix(MAGIC)
         .ok_or("The old sign-in file is not one of the former server's")?;
@@ -74,7 +80,13 @@ pub fn read(bytes: &[u8], sealer: &seal::Sealer, shape: &mut Shape) -> Result<()
         (&STATES, "states", STATE),
     ] {
         for (key, value) in part(store, name)? {
-            shape.add(kind, key, shape::read(kind, key, value, fields)?)?;
+            let mut entry = shape::read(kind, key, value, fields)?;
+            if let Some(ours) = accounts
+                && let Some(unsaid) = entry.get_mut("accounts").filter(|value| value.is_null())
+            {
+                *unsaid = json!(ours);
+            }
+            shape.add(kind, key, entry)?;
         }
     }
     for group in store

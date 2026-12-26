@@ -113,7 +113,8 @@ echo "The move, twice"
 docker run --rm --network "$id" "${box[@]}" "${common[@]}" "${settings[@]}" "$image" migrate
 move() {
   docker run --rm --network "$id" "${box[@]}" -v "$id:/data:ro" "${common[@]}" "${settings[@]}" \
-    -e STARTER_OLD_DATABASE_URL=postgres://postgres:test@postgres:5432/former -e STARTER_OLD_AUTH_FILE=/data/sign-ins "$image" move-data
+    -e STARTER_OLD_DATABASE_URL=postgres://postgres:test@postgres:5432/former -e STARTER_OLD_AUTH_FILE=/data/sign-ins \
+    -e STARTER_OLD_ACCOUNTS_URL=http://127.0.0.1:9100 "$image" move-data
 }
 move
 move | tail -n 1

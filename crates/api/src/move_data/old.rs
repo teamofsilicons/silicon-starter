@@ -19,6 +19,7 @@ pub const AUTH_FILE: &str = "STARTER_OLD_AUTH_FILE";
 /// Only needed when the publication file is not beside the sign-in file, or was never made.
 pub const FEATURES_FILE: &str = "STARTER_OLD_FEATURES_FILE";
 pub const OWNERS: &str = "STARTER_OWNER_MIGRATION";
+pub const ACCOUNTS: &str = "STARTER_OLD_ACCOUNTS_URL";
 const NONE: &str = "none";
 const TIME: &str = "'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'";
 
@@ -42,6 +43,8 @@ pub struct Settings {
     pub auth: Option<PathBuf>,
     pub features: Option<PathBuf>,
     pub owners: Owners,
+    /// Only if the former server used another Accounts than ours: its sign-ins count only there.
+    pub accounts: Option<String>,
 }
 impl Settings {
     pub fn from_env() -> Result<Self, String> {
@@ -76,6 +79,14 @@ impl Settings {
             features,
             owners: Owners::parse(&setting(OWNERS).unwrap_or_else(|| "{}".into()))
                 .map_err(|error| format!("{OWNERS}: {error}"))?,
+            accounts: setting(ACCOUNTS)
+                .map(|value| {
+                    let value = value.trim().trim_end_matches('/');
+                    crate::endpoints::validate_url(value)
+                        .map(|()| value.to_owned())
+                        .map_err(|error| format!("{ACCOUNTS}: {error}"))
+                })
+                .transpose()?,
         })
     }
 }
@@ -128,7 +139,7 @@ pub async fn read(settings: &Settings, sealer: &Sealer) -> Result<Old, String> {
             marks
                 .files
                 .push((path.clone(), Some(super::shape::hash(&bytes))));
-            sign_ins::read(&bytes, sealer, &mut shape)?;
+            sign_ins::read(&bytes, sealer, settings.accounts.as_deref(), &mut shape)?;
             sources.push(format!(
                 "sign-ins from the old file{}",
                 written(path).unwrap_or_default()

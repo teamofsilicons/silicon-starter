@@ -1680,7 +1680,8 @@ mod tests {
         let mut world = World::new().await;
         for table in ["sessions", "states"] {
             for record in world.sign_ins[table].as_object_mut().unwrap().values_mut() {
-                record["accounts"] = json!(fake.url);
+                // Today's server does not say which Accounts an entry belongs to.
+                record.as_object_mut().unwrap().remove("accounts");
                 record["tokens"]["actor"] = json!({"uuid":ALICE,"id":"c:alice","kind":"carbon"});
                 if let Some(token) = record["tokens"]["access_token"].as_str() {
                     fake.change(|says| {
@@ -1706,7 +1707,8 @@ mod tests {
             *login = json!(half);
         }
         world.save().await;
-        crate::move_data::move_all(&world.settings(), &world.sealer, &world.objects, &world.new)
+        let settings = world.settings_with(&[(crate::move_data::ACCOUNTS, &fake.url)]);
+        crate::move_data::move_all(&settings, &world.sealer, &world.objects, &world.new)
             .await
             .unwrap();
         world
