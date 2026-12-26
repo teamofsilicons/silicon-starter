@@ -113,12 +113,13 @@ pub async fn read(settings: &Settings, sealer: &Sealer) -> Result<Old, String> {
     match &settings.database {
         Some(url) => {
             let (mut tx, table, tail, mark) = open_catalogue(url).await?;
-            let (payload, saved): (serde_json::Value, Option<String>) = sqlx::query_as(&format!(
-                "SELECT payload,to_char(updated_at AT TIME ZONE 'UTC',{TIME}) {tail}"
-            ))
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|_| "The old catalogue could not be read")?;
+            let (payload, saved): (serde_json::Value, Option<String>) =
+                sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                    "SELECT payload,to_char(updated_at AT TIME ZONE 'UTC',{TIME}) {tail}"
+                )))
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|_| "The old catalogue could not be read")?;
             tx.rollback()
                 .await
                 .map_err(|_| "The old database went away")?;
@@ -223,9 +224,9 @@ async fn open_catalogue(url: &str) -> Result<Catalogue, String> {
         if !there {
             continue;
         }
-        let mark: Option<String> = sqlx::query_scalar(&format!(
+        let mark: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT encode(sha256(convert_to(payload::text,'UTF8')),'hex') {tail}"
-        ))
+        )))
         .fetch_optional(&mut *tx)
         .await
         .map_err(failed)?;
