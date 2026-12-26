@@ -21,6 +21,10 @@ reqwest.workspace = true
 sqlx.workspace = true
 
 aes-gcm.workspace = true
+aws-config.workspace = true
+aws-sdk-s3.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 rusqlite.workspace = true
 url.workspace = true
 fs2.workspace = true

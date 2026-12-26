@@ -27,11 +27,15 @@ use auth_routes::*;
 mod authority;
 mod blocks;
 mod briefcase;
+pub mod db;
 mod durable;
 mod endpoints;
 mod feature_routes;
 mod files;
+pub mod move_data;
 mod namespaces;
+pub mod objects;
+pub mod seal;
 mod semantic;
 mod store;
 

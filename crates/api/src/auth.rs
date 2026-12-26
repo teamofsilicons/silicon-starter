@@ -132,6 +132,12 @@ impl Default for AuthState {
     }
 }
 impl AuthState {
+    pub fn new(_db: sqlx::PgPool, sealer: crate::seal::Sealer) -> Self {
+        Self {
+            key: *sealer.key(),
+            ..Self::from_env()
+        }
+    }
     pub fn from_env() -> Self {
         let mut state = Self {
             file: std::env::var_os("STARTER_AUTH_FILE").map(PathBuf::from),
