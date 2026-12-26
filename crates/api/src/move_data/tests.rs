@@ -390,6 +390,10 @@ async fn a_change_in_any_field_of_any_table_is_found() {
         if !tables::TABLES.contains(&table.as_str()) || kind == "timestamp with time zone" {
             continue;
         }
+        // The former server did not keep them for starters; the first searches make them.
+        if table == "starters" && column.starts_with("embedding") {
+            continue;
+        }
         let value = match (column.as_str(), kind.as_str()) {
             // To the end of the list, as if it had been added last.
             ("position", _) => "DEFAULT".into(),

@@ -160,6 +160,71 @@ pub(crate) async fn starters(db: &PgPool, account_uuid: &str) -> Result<Vec<Star
     .map(TryInto::try_into)
     .collect()
 }
+/// What the search compares.
+pub(crate) fn search_text(starter: &Starter) -> String {
+    format!(
+        "{} {} {} {} {}",
+        starter.id,
+        starter.name,
+        starter.description,
+        starter.tags.join(" "),
+        starter.yaml
+    )
+}
+pub(crate) struct Searched {
+    pub starter: Starter,
+    pub text: String,
+    /// Only one that was made from this very text.
+    pub embedding: Option<Vec<f32>>,
+}
+/// The same starters as `starters`, with their saved embeddings.
+pub(crate) async fn searched(db: &PgPool, account_uuid: &str) -> Result<Vec<Searched>> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        starter: StarterRow,
+        embedding: Option<Vec<f32>>,
+        embedding_of: Option<String>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {STARTER}, embedding, embedding_of FROM starters
+         WHERE visibility = 'public' OR (owner_uuid <> '' AND owner_uuid = $1)
+         ORDER BY id COLLATE \"C\""
+    )))
+    .bind(account_uuid)
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let starter: Starter = row.starter.try_into()?;
+            let text = search_text(&starter);
+            let current = row.embedding_of == Some(text_hash(&text));
+            Ok(Searched {
+                starter,
+                embedding: row.embedding.filter(|_| current),
+                text,
+            })
+        })
+        .collect()
+}
+fn text_hash(text: &str) -> String {
+    Stored::of(text.as_bytes()).sha256
+}
+/// With the text it was made from: if the starter has changed by now, it does not count.
+pub(crate) async fn keep_embedding(
+    db: &PgPool,
+    id: &str,
+    text: &str,
+    embedding: &[f32],
+) -> Result<()> {
+    sqlx::query("UPDATE starters SET embedding = $2, embedding_of = $3 WHERE id = $1")
+        .bind(id)
+        .bind(embedding)
+        .bind(text_hash(text))
+        .execute(db)
+        .await?;
+    Ok(())
+}
 /// By its id or by an older name.
 pub(crate) async fn starter(db: &PgPool, id: &str) -> Result<Option<Starter>> {
     if id.contains('\0') {

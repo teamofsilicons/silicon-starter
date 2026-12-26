@@ -91,7 +91,7 @@ pub(crate) async fn publish(
     input: &PublishRequest,
     key: &str,
 ) -> Result<Version> {
-    let provider = Provider::from_env()?;
+    let provider = Provider::from_env(&s.http)?;
     let feature = crate::feature_routes::feature(s, session).await?;
     let published = publish_with_feature(s, &feature, id, input, key, &provider).await;
     feature.release().await;
@@ -246,12 +246,14 @@ fn provider_unconfigured() -> bool {
         && std::env::var_os("ACCOUNTS_APP_SECRET").is_none()
 }
 pub(crate) async fn publish_block(
+    s: &AppState,
     feature: &Feature,
     block: &silicon_starter_core::blocks::Block,
     bytes: &[u8],
     key: &str,
 ) -> Result<Uuid> {
-    publish_block_with_feature(feature, block, bytes, key, &Provider::from_env()?).await
+    let provider = Provider::from_env(&s.http)?;
+    publish_block_with_feature(feature, block, bytes, key, &provider).await
 }
 async fn publish_block_with_feature(
     feature: &Feature,
@@ -583,22 +585,19 @@ fn verify_contract(value: &Value) -> Result<()> {
     Ok(())
 }
 
+const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 struct Provider {
     http: Client,
     base: String,
 }
 impl Provider {
-    fn from_env() -> Result<Self> {
-        Self::new(&crate::endpoints::briefcase_backend()?)
+    fn from_env(http: &Client) -> Result<Self> {
+        Self::new(&crate::endpoints::briefcase_backend()?, http)
     }
-    fn new(base: &str) -> Result<Self> {
+    fn new(base: &str, http: &Client) -> Result<Self> {
         crate::endpoints::validate_url(base)?;
         Ok(Self {
-            http: Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(std::time::Duration::from_secs(30))
-                .build()
-                .map_err(|_| Error::unavailable("Could not configure Briefcase transport"))?,
+            http: http.clone(),
             base: base.trim_end_matches('/').into(),
         })
     }
@@ -606,6 +605,7 @@ impl Provider {
         let response = self
             .http
             .get(format!("{}/api/version", self.base))
+            .timeout(TIME_LIMIT)
             .send()
             .await
             .map_err(|_| Error::unavailable("Briefcase version check failed"))?;
@@ -630,6 +630,7 @@ impl Provider {
         let response = self
             .http
             .post(format!("{}{path}", self.base))
+            .timeout(TIME_LIMIT)
             .header("authorization", format!("Proof {proof}"))
             .json(body)
             .send()
@@ -646,6 +647,7 @@ impl Provider {
         let request = self
             .http
             .put(format!("{}/api/v1/obo/uploads/{id}/content", self.base))
+            .timeout(TIME_LIMIT)
             .header("x-briefcase-upload-capability", capability)
             .header("content-type", "application/octet-stream")
             .body(bytes);
@@ -1001,7 +1003,7 @@ mod publication_tests {
             commit: None,
             notes: "release".into(),
         };
-        let provider = Provider::new(address)?;
+        let provider = Provider::new(address, &s.http)?;
         let published = publish_with_feature(s, &feature, "s.udd", &input, key, &provider).await;
         feature.release().await;
         published
@@ -1078,7 +1080,7 @@ mod publication_tests {
             let feature = Feature::open(accounts, &s.publications, &person(ALICE))
                 .await
                 .unwrap();
-            let provider = Provider::new(&address).unwrap();
+            let provider = Provider::new(&address, &s.http).unwrap();
             let key = "an-action-key-of-the-person";
             entries.push(
                 publish_block_with_feature(&feature, &block, bytes, key, &provider)

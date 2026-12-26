@@ -54,6 +54,9 @@ pub struct AppState {
     pub objects: Objects,
     pub auth: Arc<auth::AuthState>,
     pub(crate) publications: durable::FeatureStore,
+    /// For Gemini and Briefcase; it keeps its connections.
+    pub(crate) http: reqwest::Client,
+    pub(crate) embedder: Option<semantic::Embedder>,
     /// This copy is about to end; see service.rs.
     pub(crate) stopping: Arc<AtomicBool>,
     /// Sign-ins of tests, which have no Silicon Accounts to ask.
@@ -62,7 +65,14 @@ pub struct AppState {
 }
 impl AppState {
     pub fn new(db: sqlx::PgPool, objects: Objects, sealer: seal::Sealer) -> Self {
+        // Each request sets its own time limit. A redirect could take a token somewhere else.
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("the settings above are valid");
         Self {
+            embedder: semantic::Embedder::from_env(http.clone()),
+            http,
             auth: Arc::new(auth::AuthState::new(db.clone(), sealer.clone())),
             publications: durable::FeatureStore::new(db.clone(), objects.clone(), sealer),
             stopping: Arc::default(),
@@ -163,7 +173,9 @@ pub fn router(state: AppState) -> Router {
                     HeaderName::from_static("x-starter-mode"),
                     HeaderName::from_static("x-accounts-signature"),
                     HeaderName::from_static("x-accounts-timestamp"),
-                ]),
+                ])
+                // Browsers remember the answer to their permission check for so long.
+                .max_age(std::time::Duration::from_secs(7200)),
         )
         .layer(axum::middleware::from_fn(service::log_failures))
 }
@@ -215,7 +227,8 @@ async fn list(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<Starter>>, StatusCode> {
     let term = q.q.unwrap_or_default().to_lowercase();
-    let mut starters = visible_starters(&s, &headers).await?;
+    let account = account_or_none(&s, &headers).await;
+    let mut starters = catalog::starters(&s.db, &account).await?;
     starters.retain(|x| {
         q.owner.as_ref().is_none_or(|o| &x.owner == o)
             && q.visibility
@@ -228,12 +241,12 @@ async fn list(
     });
     Ok(Json(starters))
 }
-async fn visible_starters(s: &AppState, headers: &HeaderMap) -> catalog::Result<Vec<Starter>> {
-    let account = authenticated_session(s, headers)
+/// Whose private things may be listed; empty for nobody's.
+async fn account_or_none(s: &AppState, headers: &HeaderMap) -> String {
+    authenticated_session(s, headers)
         .await
         .map(|session| session.account_uuid().to_owned())
-        .unwrap_or_default();
-    catalog::starters(&s.db, &account).await
+        .unwrap_or_default()
 }
 async fn search(
     State(s): State<AppState>,
@@ -241,48 +254,49 @@ async fn search(
     Query(q): Query<SearchQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
     // Build the authorized candidate set before ranking; semantic matches need not contain the query.
-    let mut items: Vec<_> = visible_starters(&s, &headers)
+    let account = account_or_none(&s, &headers).await;
+    let mut items: Vec<_> = catalog::searched(&s.db, &account)
         .await?
         .into_iter()
-        .map(|item| {
-            let text = format!(
-                "{} {} {} {} {}",
-                item.id,
-                item.name,
-                item.description,
-                item.tags.join(" "),
-                item.yaml
-            );
-            (json!(item), text, None)
+        .map(|found| Found {
+            item: json!(found.starter),
+            text: found.text,
+            embedding: found.embedding,
+            place: semantic::Place::Starter(found.starter.id),
         })
         .collect();
     items.extend(blocks::search_items(&s, &headers).await?);
     let query = q.q.unwrap_or_default();
     let term = query.trim().to_lowercase();
     if term.is_empty() {
-        return Ok(Json(items.into_iter().map(|(item, _, _)| item).collect()));
+        return Ok(Json(items.into_iter().map(|found| found.item).collect()));
     }
-    let query_embedding = if std::env::var_os("GEMINI_API_KEY").is_some() {
-        semantic::embed(&query, true).await.ok()
-    } else {
-        None
-    };
+    let mut query_embedding = None;
+    if let Some(embedder) = &s.embedder {
+        query_embedding = embedder.embed(&query, true).await.ok();
+        if query_embedding.is_some() {
+            let (at, missing): (Vec<_>, Vec<_>) = items
+                .iter()
+                .enumerate()
+                .filter(|(_, found)| found.embedding.is_none())
+                .map(|(at, found)| (at, (found.place.clone(), found.text.clone())))
+                .unzip();
+            let made = semantic::embed_missing(embedder, &s.db, missing).await;
+            for (at, embedding) in at.into_iter().zip(made) {
+                items[at].embedding = embedding;
+            }
+        }
+    }
     let mut scored = Vec::new();
-    for (item, text, cached) in items {
-        let lexical = text.to_lowercase().contains(&term);
-        let score = if let Some(query_embedding) = &query_embedding {
-            let embedding = match cached {
-                Some(embedding) => Some(embedding),
-                None => semantic::embed(&text, false).await.ok(),
-            };
-            embedding.map(|embedding| semantic::cosine(query_embedding, &embedding))
-        } else {
-            None
-        };
+    for found in items {
+        let score = query_embedding
+            .as_ref()
+            .zip(found.embedding.as_ref())
+            .map(|(query, item)| semantic::cosine(query, item));
         if let Some(score) = score {
-            scored.push((score, item));
-        } else if lexical {
-            scored.push((0.0, item));
+            scored.push((score, found.item));
+        } else if found.text.to_lowercase().contains(&term) {
+            scored.push((0.0, found.item));
         }
     }
     scored.sort_by(|a, b| {
@@ -290,6 +304,22 @@ async fn search(
             .then_with(|| a.1["id"].as_str().cmp(&b.1["id"].as_str()))
     });
     Ok(Json(scored.into_iter().map(|(_, item)| item).collect()))
+}
+/// Something this account may see, on its way through a search.
+struct Found {
+    item: serde_json::Value,
+    text: String,
+    embedding: Option<Vec<f32>>,
+    place: semantic::Place,
+}
+/// Makes the starter easy to find while nobody waits for it. If it does not work, a search does it.
+fn prepare_search(s: &AppState, id: &str, text: String) {
+    if let Some(embedder) = s.embedder.clone() {
+        let (db, place) = (s.db.clone(), semantic::Place::Starter(id.into()));
+        tokio::spawn(async move {
+            semantic::embed_missing(&embedder, &db, vec![(place, text)]).await;
+        });
+    }
 }
 
 async fn show(
@@ -357,6 +387,7 @@ async fn create(
             Json(json!({"error":"this starter name is already taken"})),
         ));
     }
+    prepare_search(&s, &x.id, catalog::search_text(&x));
     Ok((StatusCode::CREATED, Json(x)))
 }
 async fn star(
@@ -391,6 +422,7 @@ async fn fork(
     })
     .await?
     .ok_or(StatusCode::NOT_FOUND)?;
+    prepare_search(&s, &fork.id, catalog::search_text(&fork));
     Ok((StatusCode::CREATED, Json(fork)))
 }
 /// The pushed Git bundle, checked against its record. An empty one needs no bucket.
@@ -506,8 +538,8 @@ async fn push(
     let session = authenticated_session(&s, &headers)
         .await
         .map_err(|status| (status, Json(json!({"error":"authentication required"}))))?;
-    let Starter { id, owner_uuid, .. } = catalog::starter(&s.db, &id).await?.ok_or_else(gone)?;
-    require_owner(&session, &owner_uuid).map_err(|status| {
+    let mut starter = catalog::starter(&s.db, &id).await?.ok_or_else(gone)?;
+    require_owner(&session, &starter.owner_uuid).map_err(|status| {
         (
             status,
             Json(json!({"error":"only the owning account can push this starter"})),
@@ -542,11 +574,13 @@ async fn push(
             Json(json!({"error":"the bundle could not be saved; push again"})),
         )
     })?;
-    if !catalog::push(&s.db, &id, &input.yaml, &input.commit, &file).await? {
+    if !catalog::push(&s.db, &starter.id, &input.yaml, &input.commit, &file).await? {
         return Err(gone());
     }
+    starter.yaml = input.yaml;
+    prepare_search(&s, &starter.id, catalog::search_text(&starter));
     Ok(Json(
-        json!({"id":id,"commit":input.commit,"message":input.message}),
+        json!({"id":starter.id,"commit":input.commit,"message":input.message}),
     ))
 }
 async fn publish(

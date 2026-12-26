@@ -18,12 +18,13 @@ fn error(status: StatusCode, message: impl Into<String>) -> ApiError {
     (status, Json(json!({"error":message.into()})))
 }
 
-async fn visible(s: &AppState, headers: &HeaderMap) -> Result<Vec<Listed>, StatusCode> {
-    let account = authenticated_session(s, headers)
-        .await
-        .map(|session| session.account_uuid().to_owned())
-        .unwrap_or_default();
-    let mut items = block_records::list(&s.db, &account).await?;
+async fn visible(
+    s: &AppState,
+    headers: &HeaderMap,
+    with_texts: bool,
+) -> Result<Vec<Listed>, StatusCode> {
+    let account = account_or_none(s, headers).await;
+    let mut items = block_records::list(&s.db, &account, with_texts).await?;
     items.sort_by(|a, b| {
         b.block
             .updated_at
@@ -39,7 +40,7 @@ pub async fn list(
 ) -> Result<Json<Vec<Block>>, StatusCode> {
     let term = q.q.unwrap_or_default().to_lowercase();
     Ok(Json(
-        visible(&s, &headers)
+        visible(&s, &headers, !term.is_empty())
             .await?
             .into_iter()
             .filter(|entry| {
@@ -64,14 +65,19 @@ fn searchable(entry: &Listed) -> String {
     )
 }
 
-pub async fn search_items(
-    s: &AppState,
-    headers: &HeaderMap,
-) -> Result<Vec<(serde_json::Value, String, Option<Vec<f32>>)>, StatusCode> {
-    Ok(visible(s, headers)
+pub async fn search_items(s: &AppState, headers: &HeaderMap) -> Result<Vec<Found>, StatusCode> {
+    Ok(visible(s, headers, true)
         .await?
         .into_iter()
-        .map(|entry| (json!(entry.block), searchable(&entry), entry.embedding))
+        .map(|entry| Found {
+            item: json!(entry.block),
+            text: searchable(&entry),
+            embedding: entry.embedding,
+            place: semantic::Place::Block {
+                id: entry.block.id,
+                version: entry.block.version,
+            },
+        })
         .collect())
 }
 
@@ -317,25 +323,22 @@ async fn publish_in_turn(
             .map_err(|e| error(no_file(e), "The block could not be saved; try again"))?;
         let briefcase_entry = match feature {
             Some(feature) => Some(
-                briefcase::publish_block(feature, &block, &bytes, action_key)
+                briefcase::publish_block(s, feature, &block, &bytes, action_key)
                     .await
                     .map_err(refused)?,
             ),
             // Preserve the existing explicitly unconfigured local registry mode.
             None => None,
         };
-        let embedding = if std::env::var_os("GEMINI_API_KEY").is_some() {
-            semantic::embed(
-                &format!(
+        let embedding = match &s.embedder {
+            Some(embedder) => {
+                let text = format!(
                     "{} {} {} {}",
                     block.id, block.name, block.description, search_text
-                ),
-                false,
-            )
-            .await
-            .ok()
-        } else {
-            None
+                );
+                embedder.embed(&text, false).await.ok()
+            }
+            None => None,
         };
         Some(NewVersion {
             version: BlockVersion {
