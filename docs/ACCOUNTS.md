@@ -8,7 +8,6 @@ Starter 0.4 uses Silicon Accounts and Silicon Apps. Configure the `starter` appl
 - `STARTER_ACCOUNTS_APP_SECRET`: the new application's secret, stored only on the backend.
 - `SILICON_ACCOUNTS_BACKEND_URL`: only for another Accounts; defaults to `https://backend.accounts.teamofsilicons.com`.
 - `SILICON_BRIEFCASE_BACKEND_URL`: only for another Briefcase; defaults to `https://backend.briefcase.teamofsilicons.com`.
-- `STARTER_AUTH_FILE=/var/lib/starter/auth-accounts.enc`
 - `STARTER_AUTH_ENCRYPTION_KEY`: stable 32-byte hex key, preserved across deployments.
 - `STARTER_ACCOUNTS_WEBHOOK_SECRET`: signing secret for `/webhooks/accounts`.
 - `SILICON_STARTER_URL`: only for another website; defaults to `https://starter.teamofsilicons.com`.
@@ -20,7 +19,7 @@ Briefcase publication uses fresh, operation-scoped Silicon Accounts User verific
 
 ## Catalog migration
 
-Startup copies the previous production snapshot into `starter_accounts_state` if the new table is empty. Original tables remain available for rollback. Sessions use a new encrypted store; existing users must sign in once after the cutover.
+The data of the former server, its sign-ins included, comes over with [`move-data`](../deploy/pods/README.md#move-the-data-of-the-former-server). The former tables and files stay as they are. Nobody has to sign in again, as long as `STARTER_AUTH_ENCRYPTION_KEY` stays the same.
 
 Legacy catalog ownership requires an explicit verified mapping. `STARTER_OWNER_MIGRATION` is a JSON object mapping each previous owner label to `{"uuid":"immutable-account-uuid","id":"si:handle-or-c:handle"}`. The mapping applies only to entries without a UUID, and is saved with the catalog. Never resolve a legacy owner to an account solely because their current handles match. Unmapped entries remain readable according to their existing visibility and cannot be modified until mapped.
 

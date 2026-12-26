@@ -1,0 +1,40 @@
+# What the infrastructure needs to know to run Starter's API. The format is the same for all our projects.
+name: starter
+group: core
+host: backend.starter.teamofsilicons.com
+serve: ["/server", "serve"]
+migrate: ["/server", "migrate"]
+port: 8080
+needs:
+  postgres: true
+  files:
+    - name: files
+      holds: Git bundles of starters, contents of blocks, and publications on their way to Briefcase
+      env: STARTER_FILES_BUCKET
+      browser: false
+  valkey: false
+  other: []
+env:
+  STARTER_FILES_BUCKET: Name of the bucket above
+  STARTER_ACCOUNTS_APP_ID: Starter's id in Accounts
+  SILICON_STARTER_URL: The website's address, where people return after signing in
+  SILICON_ACCOUNTS_BACKEND_URL: Where Accounts answers
+  SILICON_BRIEFCASE_BACKEND_URL: Where Briefcase answers
+  STARTER_DATABASE_CONNECTIONS: Most database connections of one copy, 5 without it
+  STARTER_THREADS: Threads for requests, 2 without it
+secrets:
+  - STARTER_DATABASE_URL
+  - STARTER_AUTH_ENCRYPTION_KEY       # the same value as on today's server, or everybody has to sign in again
+  - STARTER_ACCOUNTS_APP_SECRET
+  - STARTER_ACCOUNTS_WEBHOOK_SECRET
+  - GEMINI_API_KEY
+optional: [GEMINI_API_KEY, STARTER_DATABASE_CONNECTIONS, STARTER_THREADS]
+calls: [accounts, briefcase]          # and Google's Gemini, for search by meaning
+size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi, tmp: 64Mi }   # git unpacks a pushed bundle there: 3.2 MB at most, two at a time
+scale: { min: 1, max: 6, cpu_percent: 70 }
+max_request_mb: 12
+max_request_seconds: 120              # publishing to Briefcase takes several steps
+stop_seconds: 30
+live_connections: false
+jobs: []
+data_today: rds, plus an encrypted sign-in file and SQLite on the server

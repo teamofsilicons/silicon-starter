@@ -11,7 +11,13 @@ const STARTER_PAGES: &str = "https://starter.teamofsilicons.com";
 
 /// Silicon Accounts' server. Its sign-in page comes from its discovery document.
 pub fn accounts_backend() -> Result<String, String> {
-    address("SILICON_ACCOUNTS_BACKEND_URL", ACCOUNTS_BACKEND)
+    let name = "SILICON_ACCOUNTS_BACKEND_URL";
+    // Whoever set only the former name wants another Accounts than ours. Going on would
+    // send their people's sign-ins to the wrong one.
+    if std::env::var_os("ACCOUNTS_URL").is_some() && std::env::var_os(name).is_none() {
+        return Err(format!("ACCOUNTS_URL has a new name: {name}"));
+    }
+    address(name, ACCOUNTS_BACKEND)
 }
 /// Silicon Briefcase's server.
 pub fn briefcase_backend() -> Result<String, String> {
