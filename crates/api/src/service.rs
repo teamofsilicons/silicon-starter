@@ -178,3 +178,45 @@ pub(crate) async fn log_failures(request: Request, next: Next) -> Response {
     }
     response
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn it_starts_only_with_its_tables_and_remembers_the_first_time() {
+        let db = db::test_pool().await;
+        let served = async || {
+            sqlx::query_scalar::<_, Option<String>>("SELECT served_since::text FROM data_move")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+        let last = "SELECT max(version) FROM _sqlx_migrations";
+        let last: i64 = sqlx::query_scalar(last).fetch_one(&db).await.unwrap();
+        let rename = async |from: i64, to: i64| {
+            sqlx::query("UPDATE _sqlx_migrations SET version = $2 WHERE version = $1")
+                .bind(from)
+                .bind(to)
+                .execute(&db)
+                .await
+                .unwrap();
+        };
+        // The newest step is missing. A later one, of a newer version, does not make up for it.
+        rename(last, last + 1).await;
+        assert!(start_serving(&db).await.unwrap_err().contains("migrate"));
+        assert_eq!(served().await, None);
+        rename(last + 1, last).await;
+        start_serving(&db).await.unwrap();
+        let first = served().await;
+        assert!(first.is_some());
+        start_serving(&db).await.unwrap();
+        assert_eq!(served().await, first);
+
+        sqlx::query("DROP TABLE _sqlx_migrations")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(start_serving(&db).await.unwrap_err().contains("migrate"));
+    }
+}
