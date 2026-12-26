@@ -26,7 +26,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 url = "2"
-fs2 = "0.4"
 
 [profile.release]
 lto = "thin"

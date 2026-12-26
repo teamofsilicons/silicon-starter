@@ -71,7 +71,7 @@ To practise with a copy of the real data:
 
 ## Things that surprise people
 
-- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same as on the former server. With another one, nobody's sign-in can be read.
+- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same as on the former server. With another one, nobody's sign-in can be read, and everybody has to sign in again.
 - Times are saved as text. Postgres keeps six digits after the second, Starter shows up to nine.
 - Files in the bucket are named by their checksum and never deleted, also when a newer bundle replaces them.
 - A new API call without a case in `calls.py` makes the test fail. That is on purpose.

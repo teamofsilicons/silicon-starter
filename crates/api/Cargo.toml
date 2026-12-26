@@ -27,4 +27,3 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 rusqlite.workspace = true
 url.workspace = true
-fs2.workspace = true

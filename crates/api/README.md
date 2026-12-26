@@ -91,7 +91,7 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 ## Things that surprise people
 
 - The server never changes tables. Run `migrate` once before an update, or it does not start.
-- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server cannot read the saved sign-ins and does not start.
+- Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server starts, but everybody has to sign in again. The log says so.
 - Owners are matched by their Accounts UUID. Handles such as `c:alice` can change and are only for display.
 - It serves no pages. The page people return to after sign-in is part of the website.
 - A sign-in belongs to the Accounts it came from and is never sent to another one. After a change of Accounts, people sign in again.

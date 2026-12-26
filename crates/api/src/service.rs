@@ -107,7 +107,7 @@ pub(crate) async fn serve(
     notice: Duration,
     last_moment: Duration,
 ) -> Result<(), String> {
-    let stopping = state.stopping.clone();
+    let (stopping, auth) = (state.stopping.clone(), state.auth.clone());
     let (told, mut heard) = tokio::sync::watch::channel(false);
     let server = axum::serve(listener, router(state)).with_graceful_shutdown(async move {
         stop.await;
@@ -116,6 +116,12 @@ pub(crate) async fn serve(
         let _ = told.send(true);
         tokio::time::sleep(notice).await;
     });
+    let finished = async move {
+        server.await?;
+        // A sign-in can go on after its client has left, and its new tokens must be saved.
+        auth.settled().await;
+        Ok::<_, std::io::Error>(())
+    };
     let too_late = async move {
         // An error means that the server ended by itself, and then the other side has the answer.
         if heard.wait_for(|told| *told).await.is_err() {
@@ -124,7 +130,7 @@ pub(crate) async fn serve(
         tokio::time::sleep(last_moment).await;
     };
     tokio::select! {
-        ended = server.into_future() => ended.map_err(|error| error.to_string())?,
+        ended = finished => ended.map_err(|error| error.to_string())?,
         () = too_late => tracing::warn!("some requests were cut off"),
     }
     tracing::info!("stopped");
