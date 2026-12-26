@@ -96,7 +96,7 @@ See the [guide for authors](starter_template/GUIDE.md) and the [variable catalog
 
 ## Tests
 
-GitHub runs [these tests](.github/workflows/check.yml) on every pull request and on every push to `main`. They need no secrets and never call the live API.
+[These tests](.github/workflows/check.yml) run on GitHub. For now they start only by hand: open Actions, choose "Check Starter", then "Run workflow", or use `gh workflow run check.yml --ref <branch>`. They need no secrets and never call the live API.
 
 | Job | What it checks |
 | --- | --- |

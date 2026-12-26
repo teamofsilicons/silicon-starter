@@ -1,9 +1,11 @@
 name: Check Starter
 
+# Started by hand for now: Actions, Check Starter, Run workflow. To run it by itself again, add
+#   pull_request:
+#   push:
+#     branches: [main]
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
