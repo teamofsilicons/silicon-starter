@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validActor } from '../src/api.ts';
 import { blockDraftKey } from '../src/block-draft.ts';
 import { catalogKind, parseBlockId, selectCatalog, selectedKind } from '../src/catalog.ts';
 
@@ -24,3 +25,7 @@ assert.notEqual(blockDraftKey('api', 'account-a', 'g.demo'), blockDraftKey('api'
 assert.equal(blockDraftKey('api', 'account-a'), JSON.stringify(['api', 'account-a', 'new']));
 assert.throws(() => parseBlockId('broken'), /original content has been kept/);
 console.log('Catalog filtering, ordering, and legacy draft IDs passed.');
+const person = (kind: string, id: string) => validActor({ uuid: '11111111-1111-4111-8111-111111111111', kind, id });
+for (const id of ['c:alice', 'c:dora.acme-c56d03']) assert(person('carbon', id), id);
+assert(person('silicon', 'si:scout_2.acme'));
+for (const id of ['c:', 'c:dora.', 'c:.acme', 'c:dora.acme.more', 'si:scout', 'c:dora acme']) assert(!person('carbon', id), id);

@@ -1142,12 +1142,24 @@ pub(crate) fn valid_actor_id(kind: &str, id: &str) -> bool {
         "silicon" => "si:",
         _ => return false,
     };
-    id.strip_prefix(prefix).is_some_and(|h| {
-        !h.is_empty()
-            && h.len() <= 50
-            && h.bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-    })
+    id.starts_with(prefix) && valid_account_id(id)
+}
+/// `c:alice` and `si:scout`, or `c:alice.acme` for the account that a person has in an organization.
+/// Accounts decides which ids exist; this only keeps out what cannot be one. Nothing else in Starter
+/// may have a rule of its own for ids.
+pub(crate) fn valid_account_id(id: &str) -> bool {
+    let part = |text: &str| {
+        (1..=50).contains(&text.len())
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+    };
+    id.strip_prefix("c:")
+        .or_else(|| id.strip_prefix("si:"))
+        .is_some_and(|handle| match handle.split_once('.') {
+            Some((handle, organization)) => part(handle) && part(organization),
+            None => part(handle),
+        })
 }
 
 #[cfg(test)]
@@ -1825,6 +1837,33 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn people_can_sign_in_with_the_account_of_their_organization() {
+        for (kind, id, fine) in [
+            ("carbon", "c:alice", true),
+            ("carbon", "c:dora.acme-c56d03", true),
+            ("silicon", "si:scout_2.acme", true),
+            ("carbon", "si:scout.acme", false),
+            ("silicon", "c:dora.acme", false),
+            ("other", "c:dora", false),
+            ("carbon", "c:", false),
+            ("carbon", "c:.acme", false),
+            ("carbon", "c:dora.", false),
+            ("carbon", "c:dora.acme.more", false),
+            ("carbon", "c:Dora.acme", false),
+            ("carbon", "c:dora acme", false),
+            ("carbon", "dora.acme", false),
+        ] {
+            assert_eq!(valid_actor_id(kind, id), fine, "{kind} {id}");
+            let pair = json!({
+                "token_type":"Bearer","access_token":"sat_a","refresh_token":"sar_a","expires_in":600,
+                "refresh_token_expires_at":(Utc::now() + chrono::Duration::days(1)).to_rfc3339(),
+                "account":{"uuid":ALICE,"id":id,"kind":kind},
+            });
+            assert_eq!(tokens_of(pair).is_ok(), fine, "{kind} {id}");
+        }
     }
 
     #[test]

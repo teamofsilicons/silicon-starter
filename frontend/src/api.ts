@@ -6,11 +6,12 @@ export class ApiError extends Error {
   code: string;
   constructor(message: string, status: number, code = 'request_failed') { super(message); this.status = status; this.code = code; }
 }
+// `c:alice`, or `c:alice.acme` for somebody's account in an organization.
 export function validActor(actor: unknown): actor is Actor {
   if (!actor || typeof actor !== 'object') return false;
   const a = actor as Actor;
   return typeof a.uuid === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(a.uuid) &&
-    ((a.kind === 'carbon' && /^c:[a-z0-9_-]+$/.test(a.id)) || (a.kind === 'silicon' && /^si:[a-z0-9_-]+$/.test(a.id)));
+    ((a.kind === 'carbon' && /^c:[a-z0-9_-]+(\.[a-z0-9_-]+)?$/.test(a.id)) || (a.kind === 'silicon' && /^si:[a-z0-9_-]+(\.[a-z0-9_-]+)?$/.test(a.id)));
 }
 export function sessionOf(value: unknown): Session {
   const s = value as Session;

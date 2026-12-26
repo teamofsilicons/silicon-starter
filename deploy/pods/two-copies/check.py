@@ -107,6 +107,10 @@ def shared():
     assert good(one, "GET", "/api/v1/blocks/g.calm/content")["text"] == gene["text"]
     passed("an upload permission from copy 1 works on copy 2, once, and copy 1 has the block")
 
+    dora = sign_in(two, "dora.acme-c56d03")
+    assert json.loads(ask(one, "GET", "/auth/cli/status", headers=dora)[1])["actor"]["id"] == "c:dora.acme-c56d03"
+    passed("the account of an organization can sign in")
+
     carol = sign_in(two, "carol")
     said = good(two, "POST", "/api/v1/starters/s.garden/discussions", {"body": "schön 👍"}, carol)
     assert good(one, "GET", "/api/v1/starters/s.garden/discussions") == [said]
@@ -141,14 +145,14 @@ def shared():
     who = json.loads(ask(one, "GET", "/auth/cli/status", headers=alice)[1])["actor"]["uuid"]
     event = {
         "app_id": "starter", "event_id": "event-1", "type": "account.id_changed", "occurred_at": "2026-12-26T01:02:03Z",
-        "data": {"uuid": who, "new_id": "c:alice-new"},
+        "data": {"uuid": who, "new_id": "c:alice-new.acme"},
     }
     body, now = json.dumps(event).encode(), str(int(time.time()))
     signature = hmac.new(b"webhook-test", now.encode() + b"." + body, hashlib.sha256).hexdigest()
     signed = {"x-accounts-timestamp": now, "x-accounts-signature": f"v1={signature}"}
     for copy in (one, two):
         assert ask(copy, "POST", "/webhooks/accounts", body, signed)[0] == 204
-    assert good(two, "GET", "/api/v1/starters/s.garden")["owner"] == "c:alice-new"
+    assert good(two, "GET", "/api/v1/starters/s.garden")["owner"] == "c:alice-new.acme"
     passed("a new handle told to copy 1 is on copy 2, and hearing it twice is harmless")
     (WORK / "session.json").write_text(json.dumps(alice))
 

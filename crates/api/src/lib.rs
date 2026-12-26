@@ -755,21 +755,10 @@ async fn account_event(s: &AppState, event: &serde_json::Value) -> Result<Status
         let public_id = data["new_id"]
             .as_str()
             .or_else(|| data["account"]["id"].as_str());
-        if let Some(public_id) = public_id.filter(|id| valid_account_id(id)) {
+        if let Some(public_id) = public_id.filter(|id| auth::valid_account_id(id)) {
             catalog::rename_account(&mut tx, account_uuid, public_id, occurred_at).await?;
         }
     }
     tx.commit().await.map_err(catalog::Failed::from)?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-fn valid_account_id(id: &str) -> bool {
-    id.strip_prefix("c:")
-        .or_else(|| id.strip_prefix("si:"))
-        .is_some_and(|handle| {
-            (3..=30).contains(&handle.len())
-                && handle
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-        })
 }

@@ -266,7 +266,7 @@ impl Owners {
                 }
                 let id = account["id"]
                     .as_str()
-                    .filter(|id| valid_account_id(id))
+                    .filter(|id| crate::auth::valid_account_id(id))
                     .ok_or("owner mapping requires a canonical Carbon or Silicon id")?;
                 Ok((old, uuid.to_owned(), id.to_owned()))
             })
@@ -295,14 +295,4 @@ impl Owners {
             }
         }
     }
-}
-fn valid_account_id(id: &str) -> bool {
-    id.strip_prefix("c:")
-        .or_else(|| id.strip_prefix("si:"))
-        .is_some_and(|handle| {
-            (3..=30).contains(&handle.len())
-                && handle
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
-        })
 }
