@@ -45,11 +45,11 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 From the top folder of the repo:
 
 ```sh
-deploy/pods/test.sh -p silicon-starter-api
+deploy/pods/rust-tests.sh -p silicon-starter-api
 cargo clippy -p silicon-starter-api --all-targets -- -D warnings
 ```
 
-`test.sh` needs Docker: it starts a Postgres for the tests and removes it again. `deploy/pods/two-copies.sh` runs the whole server, twice.
+`rust-tests.sh` needs Docker: it starts a Postgres for the tests and removes it again. `deploy/pods/test.sh IMAGE` tests the finished image.
 
 To run it by hand you need a Postgres and a bucket. Set the values marked "always" in [`.env.example`](../../.env.example), then:
 

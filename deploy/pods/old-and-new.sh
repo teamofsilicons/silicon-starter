@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 # Proves that nothing changes for people when the data moves: the former server and the new one get the same made-up
 # data, and every answer must be the same, byte for byte. Everything it starts is removed again.
-# Needs Docker and git. IMAGE=name uses an image of the new server that is there already, OLD=folder the source of the
-# former one; without it, git takes it from the last commit before the change.
+# Needs Docker and git. `old-and-new.sh IMAGE` uses an image of the new server that is there already, OLD=folder the
+# source of the former one; without it, git takes it from the last commit before the change.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 former=10b4a28b75cfb9f8f2c44b81f302a9c7ce238846
 id="silicon-starter-compare-$$"
-image="${IMAGE:-$id-new}"
+finished="${1:-}"
+image="${finished:-$id-new}"
 work="$(mktemp -d)"
 clean() {
   docker rm -fv "$id"-{postgres,files,test,old,copy-1,copy-2,beside-1,beside-2} >/dev/null 2>&1 || true
   docker volume rm "$id" >/dev/null 2>&1 || true
   docker network rm "$id" >/dev/null 2>&1 || true
   docker image rm -f "$id-old" >/dev/null 2>&1 || true
-  [ -n "${IMAGE:-}" ] || docker image rm -f "$image" >/dev/null 2>&1 || true
+  [ -n "$finished" ] || docker image rm -f "$image" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 failed() {
@@ -27,9 +28,13 @@ trap 'code=$?; [ "$code" = 0 ] || failed; clean; exit "$code"' EXIT
 
 mkdir "$work/old"
 if [ -n "${OLD:-}" ]; then cp -R "$OLD"/{Cargo.toml,Cargo.lock,crates} "$work/old/"
-else git archive "$former" Cargo.toml Cargo.lock crates | tar -x -C "$work/old"; fi
+else
+  # A checkout with only the newest commit does not have it.
+  git cat-file -e "$former" 2>/dev/null || git fetch -q --depth 1 https://github.com/teamofsilicons/silicon-starter.git "$former"
+  git archive "$former" Cargo.toml Cargo.lock crates | tar -x -C "$work/old"
+fi
 docker build -q -t "$id-old" -f Dockerfile "$work/old" >/dev/null
-[ -n "${IMAGE:-}" ] || docker build -q -t "$image" . >/dev/null
+[ -n "$finished" ] || docker build -q -t "$image" . >/dev/null
 
 docker network create "$id" >/dev/null
 docker volume create "$id" >/dev/null

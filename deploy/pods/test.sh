@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# Runs `cargo test` with a Postgres of its own, and removes it again. Needs Docker.
-# Example: deploy/pods/test.sh -p silicon-starter-api --locked
-# The live database is Postgres 18. POSTGRES=image uses another one.
+# All backend tests against a finished image: deploy/pods/test.sh IMAGE
+# It ends with 0 only if every one of them passed. Needs Docker and git.
 set -euo pipefail
-name="silicon-starter-tests-$$-$RANDOM"
-trap 'docker rm -fv "$name" >/dev/null 2>&1 || true' EXIT
-docker run -d --name "$name" -e POSTGRES_PASSWORD=test -p 127.0.0.1::5432 \
-  "${POSTGRES:-postgres:18-alpine}" -c max_connections=400 -c fsync=off >/dev/null
-port=$(docker port "$name" 5432/tcp | head -n 1)
-port=${port##*:}
-# The image restarts Postgres once while it sets itself up; only the final one listens on TCP.
-for _ in $(seq 60); do
-  docker exec "$name" pg_isready -q -h 127.0.0.1 -U postgres && break
-  sleep 0.5
-done
-export STARTER_TEST_DATABASE_URL="postgres://postgres:test@127.0.0.1:$port/postgres"
-cargo test "$@"
+cd "$(dirname "$0")"
+image="${1:?Name the image: deploy/pods/test.sh IMAGE}"
+docker image inspect "$image" >/dev/null
+
+echo "== Two copies, and every call of the API"
+./two-copies.sh "$image"
+echo "== The former server and the new one"
+./old-and-new.sh "$image"
+echo "All backend tests pass."

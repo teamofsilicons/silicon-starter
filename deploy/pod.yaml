@@ -28,6 +28,7 @@ secrets:
   - STARTER_ACCOUNTS_APP_SECRET
   - STARTER_ACCOUNTS_WEBHOOK_SECRET
   - GEMINI_API_KEY
+practice_stand_ins: [STARTER_ACCOUNTS_APP_SECRET, STARTER_ACCOUNTS_WEBHOOK_SECRET, GEMINI_API_KEY]
 optional: [GEMINI_API_KEY, STARTER_DATABASE_CONNECTIONS, STARTER_THREADS]
 calls: [accounts, briefcase]          # and Google's Gemini, for search by meaning
 size: { cpu: 100m, memory: 128Mi, memory_limit: 512Mi, tmp: 64Mi }   # git unpacks a pushed bundle there: 3.2 MB at most, two at a time

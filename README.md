@@ -119,7 +119,7 @@ bash scripts/check-sample.sh target/debug/starter
 ```sh
 cargo fmt --check
 cargo test -p starter -p silicon-starter-core
-deploy/pods/test.sh -p silicon-starter-api   # the API's tests, needs Docker
+deploy/pods/rust-tests.sh -p silicon-starter-api   # the API's tests, needs Docker
 cargo check --workspace
 cargo clippy --workspace -- -D warnings
 npm --prefix frontend ci

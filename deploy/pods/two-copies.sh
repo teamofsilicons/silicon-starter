@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Proves that any copy of the API can stop at any moment and nobody loses anything.
 # Builds the image, starts Postgres, a test bucket and two copies with a read-only disk, and removes all of it again.
-# Needs Docker and git. IMAGE=name uses an image that is there already, POSTGRES=image another Postgres.
+# Needs Docker and git. `two-copies.sh IMAGE` uses an image that is there already, POSTGRES=image another Postgres.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 id="silicon-starter-pods-$$"
-image="${IMAGE:-$id}"
+finished="${1:-}"
+image="${finished:-$id}"
 work="$(mktemp -d)"
 clean() {
   docker rm -fv "$id"-{postgres,files,test,copy-1,copy-2,beside-1,beside-2} >/dev/null 2>&1 || true
   docker network rm "$id" >/dev/null 2>&1 || true
-  [ -n "${IMAGE:-}" ] || docker image rm -f "$image" >/dev/null 2>&1 || true
+  [ -n "$finished" ] || docker image rm -f "$image" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 failed() {
@@ -20,7 +21,7 @@ failed() {
 }
 trap 'code=$?; [ "$code" = 0 ] || failed; clean; exit "$code"' EXIT
 
-if [ -z "${IMAGE:-}" ]; then
+if [ -z "$finished" ]; then
   docker build -q -t "$image" . >/dev/null
 fi
 
