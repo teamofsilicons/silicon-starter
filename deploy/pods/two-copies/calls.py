@@ -181,7 +181,7 @@ def blocks(alice, bob):
     call(400, "POST", base, {"id": "i.part", "archive_base64": packed("other.txt", "x")}, alice | key())
     call(413, "POST", base, {"id": "i.part", "archive_base64": "A" * (BLOCK_LIMIT + 10)}, alice | key())
     for who, sees in ((alice, True), (bob, False), ({}, False)):
-        for path in (base, f"{base}?q=text", "/api/v1/search?q=open"):
+        for path in (base, f"{base}?q=SECOND", "/api/v1/search?q=open"):
             call(200, "GET", path, headers=who, has="g.open")
         call(200, "GET", base, headers=who, **({"has": "g.hidden"} if sees else {"hasnt": "g.hidden"}))
     call(400, "GET", f"{base}?visibility=secret")
