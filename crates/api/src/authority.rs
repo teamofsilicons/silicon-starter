@@ -101,7 +101,7 @@ pub(crate) struct Feature {
     subject_token: String,
 }
 impl Feature {
-    pub(crate) fn open(
+    pub(crate) async fn open(
         accounts: Accounts,
         store: &FeatureStore,
         session: &SessionTokens,
@@ -111,7 +111,7 @@ impl Feature {
             return Err(Error::invalid());
         }
         let namespace = json!(["accounts-v1", accounts.app_id, account_uuid]).to_string();
-        let lease = store.lease(&namespace)?;
+        let lease = store.lease(&namespace).await?;
         Ok(Self {
             accounts,
             lease,
@@ -119,6 +119,10 @@ impl Feature {
             account_uuid,
             subject_token: session.access_token.clone(),
         })
+    }
+    /// Lets the account's next publication start at once.
+    pub(crate) async fn release(self) {
+        self.lease.release().await;
     }
     pub(crate) fn destination(&self) -> Destination {
         Destination {
