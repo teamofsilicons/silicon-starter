@@ -89,6 +89,9 @@ workspace/
     prompts/
       silicon.md                    rendered with your chosen focus
       tools.md                      common instructions plus Waveform section
+    .github/
+      workflows/
+        check-silicon.yml           the tests that run on GitHub
     workspace/                      empty, ready for work
     memories/                       empty, ready for notes
     .starterbase/                   original ingredients, retained for reruns
@@ -102,6 +105,13 @@ workspace/
         tools.md.tmpl
       optional/
         waveform.md
+      tests/                        see "Tests on GitHub" below
+        workflow.yml                becomes .github/workflows/check-silicon.yml
+        check.sh
+        get-tools.sh
+        answers/
+          waveform.json
+          no-waveform.json
       .gitignore
       .state/                       created by Starter, not the author
         state.json                  source ID, exact revision, all answers
@@ -111,6 +121,9 @@ workspace/
           prompts/
             silicon.md
             tools.md
+          .github/
+            workflows/
+              check-silicon.yml
 ```
 
 The installed `silicon.yaml` includes `prompts/tools.md` in DNA regardless of
@@ -151,6 +164,48 @@ Then write, in plain words and at most about one page:
 - Do not keep another `README.md` at the top of your source. The recipe creates
   that file, and two of them stop `starter seed` with a conflict. That is why
   this guide is called `GUIDE.md`.
+
+## Tests on GitHub
+
+Keep the tests when you copy this sample. If your starter's source is a
+repository on GitHub, they run on every pull request and on every push to `main`.
+They find a starter that no longer works, for example because a new Stemcell
+does not know one of its settings any more.
+
+The recipe copies [tests/workflow.yml](.starterbase/tests/workflow.yml) to
+`.github/workflows/check-silicon.yml`. `starter push` saves that file, made from
+your defaults, in your `main` branch. The workflow runs
+[tests/check.sh](.starterbase/tests/check.sh), which checks that:
+
+1. No token and no `.starterbase/.state/` is in Git. It names the file, and never
+   shows what is in it.
+2. The recipe is valid.
+3. The recipe makes a silicon that Stemcell accepts (`silicon compile`): once with
+   every default, and once with each file in
+   [tests/answers/](.starterbase/tests/answers/).
+4. Stemcell accepts the `silicon.yaml` in Git, if there is one.
+
+Add a file to `tests/answers/` for each choice that changes what your recipe
+makes. Use `si:test` and `placeholder` as the ID and the token, never real ones.
+The tests start no silicon and need no secrets, so do not add any to GitHub for them.
+They do run your recipe's commands, and Stemcell downloads the genes, ISIs and
+functions your starter uses.
+
+To run them yourself, stage your changes and use the `starter` and `silicon` you
+have installed:
+
+```sh
+bash .starterbase/tests/check.sh
+```
+
+[tests/get-tools.sh](.starterbase/tests/get-tools.sh) names the exact versions
+that GitHub uses. When a new Stemcell or Starter is released, change the version and its
+checksum there in a pull request. The tests then show whether your starter still works.
+
+Put a starter's source on GitHub, not a silicon that you use. A download keeps
+`silicon.yaml`, with the token, in the Git history of its folder, so never push
+that folder. If a token does get pushed, the tests fail. Get a new token
+then: deleting the file does not remove the old one from the history.
 
 ## Automatic updates
 

@@ -58,6 +58,10 @@ files:
     to: prompts/silicon.md
   - from: prompts/tools.md.tmpl
     to: prompts/tools.md
+  # GitHub runs this on every pull request. The name does not end in .tmpl, so it
+  # is copied unchanged. The scripts it uses stay in tests/.
+  - from: tests/workflow.yml
+    to: .github/workflows/check-silicon.yml
 
 # Runs after rendering with every active answer, including secrets. Commands can call
 # APIs, write files, and modify the rendered files in place.

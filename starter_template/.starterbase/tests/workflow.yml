@@ -1,0 +1,27 @@
+# Checks the recipe, and the silicon it makes, on every pull request and on main.
+# It needs no secrets. Never give it your silicon's token.
+name: Check silicon
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-silicon-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check silicon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the recipe and the silicon
+        run: bash .starterbase/tests/check.sh --pinned
