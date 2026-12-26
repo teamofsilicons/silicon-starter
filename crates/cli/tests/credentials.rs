@@ -242,7 +242,9 @@ fn push_checks_the_preview_made_from_the_defaults() {
     place.works(&["commit", "Read the token"]);
     let problem = place.refused(&["push"]);
     assert!(
-        problem.contains("with the recipe's defaults, `silicon.yaml` has"),
+        problem.contains(
+            "with the recipe's defaults, there is a real token or another secret in `silicon.yaml`."
+        ),
         "{problem}"
     );
     fs::remove_file(secret).unwrap();

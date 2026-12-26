@@ -110,7 +110,7 @@ fn a_token_in_the_newest_commit() {
     has(
         &problem,
         &[
-            "`silicon.yaml` has",
+            "another secret in `silicon.yaml`.\n",
             &format!("git reset --soft {clean}\n"),
             "take it out of `silicon.yaml` by hand",
             "starter commit",
@@ -179,6 +179,16 @@ fn a_saved_secret_answer_in_any_file() {
         &project.refused(),
         &["take it out of `tools/config.json` by hand"],
     );
+    project.write("notes.md", ANSWER);
+    project.commit("Add a note");
+    has(
+        &project.refused(),
+        &[
+            "another secret in `notes.md` and `tools/config.json`.\n",
+            "take it out of `notes.md` and `tools/config.json` by hand",
+        ],
+    );
+    project.git(&["reset", "-q", "--hard", "HEAD~1"]);
     fs::remove_file(project.0.join("tools/config.json")).unwrap();
     project.commit("Remove the tool");
     has(&project.refused(), &["`tools/config.json` in commit"]);
@@ -378,7 +388,7 @@ fn the_current_silicon_yaml_that_git_does_not_have() {
     project.passes();
     project.token(TOKEN);
     let problem = project.refused();
-    has(&problem, &["`silicon.yaml` has"]);
+    has(&problem, &["another secret in `silicon.yaml`.\n"]);
     assert!(!problem.contains("git reset"), "{problem}");
 }
 

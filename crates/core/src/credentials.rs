@@ -49,7 +49,7 @@ pub(crate) fn check_commit(project: &Path, commit: &str) -> Result<()> {
         format!("{} in commit {}", found.names(), short(project, commit)?)
     };
     Err(format!(
-        "Nothing was sent: {place} has a real token or another secret in it.\nYour newest commit does not. Push it, and publish `latest`."
+        "Nothing was sent: there is a real token or another secret in {place}.\nYour newest commit has none. Push it, and publish `latest`."
     ))
 }
 
@@ -58,7 +58,7 @@ pub(crate) fn check_commit(project: &Path, commit: &str) -> Result<()> {
 pub(crate) fn check_preview(project: &Path, preview: &Path) -> Result<()> {
     match find(preview, "HEAD", &[project, preview], false)? {
         Some(found) => Err(format!(
-            "Nothing was sent: with the recipe's defaults, {} has a real token or another secret in it.\nChange that default in `.starterbase/starter.yaml`, so that it is empty or reads nothing private. Commit, and push again.",
+            "Nothing was sent: with the recipe's defaults, there is a real token or another secret in {}.\nChange that default in `.starterbase/starter.yaml`, so that it is empty or reads nothing private. Commit, and push again.",
             found.names()
         )),
         None => Ok(()),
@@ -93,7 +93,7 @@ impl Found {
 
     fn message(&self, project: &Path) -> Result<String> {
         let mut text = format!(
-            "Nothing was sent: {} has a real token or another secret in it.\n",
+            "Nothing was sent: there is a real token or another secret in {}.\n",
             self.names()
         );
         text.push_str(match (self.old, self.committed) {
@@ -144,12 +144,16 @@ impl Found {
 
 /// At most three names, so that a message stays short.
 fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
-    let names: Vec<_> = names.collect();
-    let mut text = names.iter().take(3).copied().collect::<Vec<_>>().join(", ");
+    let mut names: Vec<_> = names.map(str::to_owned).collect();
     if names.len() > 3 {
-        text.push_str(&format!(" and {} more", names.len() - 3));
+        let more = names.split_off(3).len();
+        names.push(format!("{more} more"));
     }
-    text
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, first)) => format!("{} and {last}", first.join(", ")),
+        None => String::new(),
+    }
 }
 
 fn find(
