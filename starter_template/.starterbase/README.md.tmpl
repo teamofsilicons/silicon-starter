@@ -19,7 +19,8 @@ Its focus: {{ var.purpose }}
 | `silicon.yaml` | Who this silicon is, its apps, its ISI and what happens on each event |
 | `prompts/silicon.md` | What it should do and how it should behave |
 | `prompts/tools.md` | How it uses its apps |
-| `.starterbase/` | The recipe that made these files |
+| `.starterbase/` | The recipe that made these files, and its tests |
+| `.github/workflows/check-silicon.yml` | Runs those tests, if the starter's source is on GitHub |
 
 ## Run and test
 
@@ -28,6 +29,8 @@ starter seed --check           # checks the recipe and runs nothing
 silicon compile silicon.yaml   # checks the settings
 silicon connect silicon.yaml   # starts this silicon
 ```
+
+For authors: `bash .starterbase/tests/check.sh` runs the same tests as GitHub, on what you staged or committed. They make new silicons from the recipe in a temporary folder and check them with Stemcell. They need no token.
 
 ## Settings and addresses
 
@@ -44,5 +47,6 @@ No addresses are set here: each app knows its own.
 ## Things that surprise people
 
 - `silicon.yaml` and `.starterbase/.state/` contain this silicon's token. Do not share them.
+- A download also keeps `silicon.yaml` in this folder's Git history. Never push that folder to GitHub.
 - A download updates itself every hour, unless you chose a fixed version. `starter update off` stops that.
 - If you and an update changed the same lines, nothing is changed and updates turn off. Solve it, then run `starter update on`.
