@@ -73,8 +73,9 @@ You can run it as often as you like before the new server starts for the first t
 To practise with a copy of the real data:
 
 - Copy the SQLite file with `sqlite3 <file> ".backup <copy>"`. A plain copy misses the newest records, which are in the `-wal` file beside it.
-- Give the practice its own new database and bucket. `move-data` needs the real `STARTER_AUTH_ENCRYPTION_KEY`, or it cannot open the copies.
-- Start the practice servers with another key and without the real `STARTER_ACCOUNTS_APP_SECRET`, so that they can use nobody's sign-in.
+- Give the practice its own new database and bucket.
+- **Without the real `STARTER_AUTH_ENCRYPTION_KEY`,** practise with the catalogue only: set `STARTER_OLD_AUTH_FILE` and `STARTER_OLD_FEATURES_FILE` to `none`, and use a made-up key. Sign-ins and unfinished publications need the real key, because `move-data` cannot open them otherwise.
+- With the real key, all of it can be moved. Start the practice servers with another key and without the real `STARTER_ACCOUNTS_APP_SECRET`, so that they can use nobody's sign-in.
 
 ## Things that surprise people
 
