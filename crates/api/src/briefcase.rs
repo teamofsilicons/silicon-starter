@@ -5,6 +5,9 @@ use crate::{
     AppState, PublishRequest,
     auth::SessionTokens,
     authority::{Destination, Error, Feature, Result, digest, encode},
+    catalog,
+    durable::{BYTES, Lease},
+    objects::Kind,
 };
 use axum::http::StatusCode;
 use reqwest::{Client, Response};
@@ -30,14 +33,14 @@ struct Publication {
     cancelled: bool,
 }
 impl Publication {
-    fn retained(
-        lease: &crate::durable::Lease,
+    async fn retained(
+        lease: &Lease,
         context: &str,
         candidates: Vec<(String, String, String)>,
     ) -> Result<Option<(String, Self)>> {
         let mut existing = None;
         for (identity, key, input_hash) in candidates {
-            if let Some(row) = lease.get::<Self>("publication", &key)? {
+            if let Some(row) = lease.get::<Self>("publication", &key).await? {
                 if row.context_id != context
                     || row.starter != identity
                     || row.input_hash != input_hash
@@ -63,10 +66,11 @@ impl Publication {
     fn link_operation(&self) -> Uuid {
         operation(&json!([self.id, "public-link"]))
     }
-    fn save(&self, feature: &Feature, key: &str) -> Result<()> {
+    async fn save(&self, feature: &Feature, key: &str) -> Result<()> {
         feature
             .lease
             .put("publication", key, self)
+            .await
             .map_err(Into::into)
     }
 }
@@ -87,9 +91,11 @@ pub(crate) async fn publish(
     input: &PublishRequest,
     key: &str,
 ) -> Result<Version> {
-    let feature = crate::feature_routes::feature(s, session).await?;
     let provider = Provider::from_env()?;
-    publish_with_feature(s, &feature, id, input, key, &provider).await
+    let feature = crate::feature_routes::feature(s, session).await?;
+    let published = publish_with_feature(s, &feature, id, input, key, &provider).await;
+    feature.release().await;
+    published
 }
 async fn publish_with_feature(
     s: &AppState,
@@ -100,14 +106,7 @@ async fn publish_with_feature(
     provider: &Provider,
 ) -> Result<Version> {
     let mut identities = vec![id.to_owned()];
-    identities.extend(
-        s.starter_aliases
-            .read()
-            .await
-            .iter()
-            .filter(|(_, target)| target.as_str() == id)
-            .map(|(alias, _)| alias.clone()),
-    );
+    identities.extend(catalog::aliases(&s.db, id).await?);
     let mut stored_key = digest(&encode(&(feature.context_id.as_str(), id, key))?);
     let input_hash = digest(&encode(input)?);
     let mut candidates = Vec::new();
@@ -116,7 +115,7 @@ async fn publish_with_feature(
         candidates.push((identity, candidate_key, input_hash.clone()));
     }
     let mut row = if let Some((key, row)) =
-        Publication::retained(&feature.lease, &feature.context_id, candidates)?
+        Publication::retained(&feature.lease, &feature.context_id, candidates).await?
     {
         stored_key = key;
         row
@@ -128,45 +127,33 @@ async fn publish_with_feature(
                 "Choose a valid release version",
             )
         })?;
-        if s.versions
-            .read()
-            .await
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter_map(|v| release_version(&v.version).ok())
-            .any(|v| v >= version)
-        {
+        if catalog::superseded(&catalog::versions(&s.db, id).await?, version) {
             return Err(Error::conflict(
                 "This release version is already published or superseded",
             ));
         }
-        let bundle = s.bundles.read().await.get(id).cloned().ok_or_else(|| {
+        let pushed = catalog::bundle(&s.db, id).await?;
+        let file = pushed.file.ok_or_else(|| {
             Error::new(
                 StatusCode::BAD_REQUEST,
                 "bundle_required",
                 "Push the committed starter bundle before publishing",
             )
         })?;
-        let commit = s
-            .bundle_commits
-            .read()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or_else(|| {
-                Error::new(
-                    StatusCode::BAD_REQUEST,
-                    "commit_required",
-                    "Push the committed starter bundle before publishing",
-                )
-            })?;
+        let commit = pushed.commit.ok_or_else(|| {
+            Error::new(
+                StatusCode::BAD_REQUEST,
+                "commit_required",
+                "Push the committed starter bundle before publishing",
+            )
+        })?;
         let selected = input.commit.as_deref().unwrap_or(&input.selector);
         if selected != "latest" && selected != commit {
             return Err(Error::conflict(
                 "The selected commit is not the pushed bundle; push that commit before publishing",
             ));
         }
+        let bundle = s.objects.get(Kind::Bundle, &file).await?;
         let row = Publication {
             id: Uuid::new_v4(),
             context_id: feature.context_id.clone(),
@@ -187,10 +174,13 @@ async fn publish_with_feature(
             linked: false,
             cancelled: false,
         };
-        feature.lease.put_many(vec![
-            ("publication".into(), stored_key.clone(), encode(&row)?),
-            ("publication-bytes".into(), row.id.to_string(), bundle),
-        ])?;
+        feature
+            .lease
+            .put_many(vec![
+                ("publication".into(), stored_key.clone(), encode(&row)?),
+                (BYTES.into(), row.id.to_string(), bundle),
+            ])
+            .await?;
         row
     };
     let folders = [
@@ -211,53 +201,44 @@ async fn publish_with_feature(
     .await?;
     // Record the release only after both provider commit and explicit public
     // access are confirmed. The durable receipt can restore a lost local save.
-
-    let mut versions = s.versions.write().await;
-    let entries = versions.entry(id.into()).or_default();
-    if let Some(existing) = entries.iter().find(|v| v.version == row.version.version) {
-        if existing.commit != row.version.commit || existing.notes != row.version.notes {
-            return Err(Error::conflict("Another release occupies this version"));
-        }
-    } else {
-        entries.push(row.version.clone());
+    let mut tx = s.db.begin().await.map_err(catalog::Failed::from)?;
+    feature.lease.held(&mut tx).await?;
+    if !catalog::record_release(&mut tx, id, &row.version, row.entry_id).await? {
+        return Err(Error::conflict("Another release occupies this version"));
     }
-    drop(versions);
-    if let Some(entry) = row.entry_id {
-        s.briefcase_entries
-            .write()
-            .await
-            .insert(format!("{id}:{}", row.version.commit), entry);
-    }
-    crate::persist_state_checked(s)
-        .await
-        .map_err(Error::unavailable)?;
+    tx.commit().await.map_err(catalog::Failed::from)?;
     Ok(row.version)
 }
 
-pub(crate) async fn retain_block_action(
+/// Opens the account's place for one block publication. None in the explicitly
+/// unconfigured local registry mode, which has no Briefcase.
+pub(crate) async fn block_feature(
     s: &AppState,
     session: &SessionTokens,
+) -> Result<Option<Feature>> {
+    if provider_unconfigured() {
+        return Ok(None);
+    }
+    crate::feature_routes::feature(s, session).await.map(Some)
+}
+/// One action key stands for one content, also when it is sent again.
+pub(crate) async fn retain_block_intent(
+    feature: &Feature,
     key: &str,
     input: &impl Serialize,
 ) -> Result<()> {
-    if provider_unconfigured() {
-        return Ok(());
-    }
-    let feature = crate::feature_routes::feature(s, session).await?;
-    retain_block_intent(&feature, key, input)
-}
-fn retain_block_intent(feature: &Feature, key: &str, input: &impl Serialize) -> Result<()> {
     let hash = digest(&encode(input)?);
     if feature
         .lease
-        .get::<String>("block-action", key)?
+        .get::<String>("block-action", key)
+        .await?
         .is_some_and(|saved| saved != hash)
     {
         return Err(Error::conflict(
             "Retry the original block action unchanged or start a new action",
         ));
     }
-    feature.lease.put("block-action", key, &hash)?;
+    feature.lease.put("block-action", key, &hash).await?;
     Ok(())
 }
 fn provider_unconfigured() -> bool {
@@ -265,21 +246,12 @@ fn provider_unconfigured() -> bool {
         && std::env::var_os("ACCOUNTS_APP_SECRET").is_none()
 }
 pub(crate) async fn publish_block(
-    s: &AppState,
-    session: &SessionTokens,
+    feature: &Feature,
     block: &silicon_starter_core::blocks::Block,
     bytes: &[u8],
     key: &str,
-) -> Result<Option<Uuid>> {
-    if provider_unconfigured() {
-        // Preserve the existing explicitly unconfigured local registry mode.
-        return Ok(None);
-    }
-    let feature = crate::feature_routes::feature(s, session).await?;
-    let provider = Provider::from_env()?;
-    publish_block_with_feature(&feature, block, bytes, key, &provider)
-        .await
-        .map(Some)
+) -> Result<Uuid> {
+    publish_block_with_feature(feature, block, bytes, key, &Provider::from_env()?).await
 }
 async fn publish_block_with_feature(
     feature: &Feature,
@@ -327,7 +299,7 @@ async fn publish_block_with_feature(
         candidates.push((identity, candidate_key, candidate_hash));
     }
     let mut row = if let Some((key, row)) =
-        Publication::retained(&feature.lease, &feature.context_id, candidates)?
+        Publication::retained(&feature.lease, &feature.context_id, candidates).await?
     {
         stored_key = key;
         row
@@ -352,14 +324,13 @@ async fn publish_block_with_feature(
             linked: false,
             cancelled: false,
         };
-        feature.lease.put_many(vec![
-            ("publication".into(), stored_key.clone(), encode(&row)?),
-            (
-                "publication-bytes".into(),
-                row.id.to_string(),
-                bytes.to_vec(),
-            ),
-        ])?;
+        feature
+            .lease
+            .put_many(vec![
+                ("publication".into(), stored_key.clone(), encode(&row)?),
+                (BYTES.into(), row.id.to_string(), bytes.to_vec()),
+            ])
+            .await?;
         row
     };
     let folders = [
@@ -415,7 +386,7 @@ async fn drive_upload(
         }
         if row.destination.is_none() {
             row.destination = Some(selected);
-            row.save(feature, stored_key)?;
+            row.save(feature, stored_key).await?;
         }
         while row.next_folder < folders.len() {
             let name = &folders[row.next_folder];
@@ -441,7 +412,7 @@ async fn drive_upload(
                 .ok_or_else(|| Error::unavailable("Briefcase omitted the created folder path"))?
                 .to_owned();
             row.next_folder += 1;
-            row.save(feature, stored_key)?;
+            row.save(feature, stored_key).await?;
         }
         let operation_id = row.upload_operation();
         // Always reconcile before resending any bytes, including after a
@@ -466,7 +437,8 @@ async fn drive_upload(
         if current.as_ref().is_none_or(|v| v["state"] == "reserved") {
             let bytes = feature
                 .lease
-                .get_bytes("publication-bytes", &row.id.to_string())?
+                .get_bytes(BYTES, &row.id.to_string())
+                .await?
                 .ok_or_else(|| {
                     Error::unavailable("The original publication bytes are unavailable")
                 })?;
@@ -476,7 +448,7 @@ async fn drive_upload(
             let reservation=provider.json(feature,row,"briefcase.uploads.reserve","/api/v1/obo/uploads/reserve",&json!({"operation_id":operation_id,"parent_path":row.parent_path,"name":filename,"content_type":"application/octet-stream","size":bytes.len(),"sha256":row.bundle_hash})).await?;
             let upload_id = validate_status(&reservation, operation_id, row.upload_id)?;
             row.upload_id = Some(upload_id);
-            row.save(feature, stored_key)?;
+            row.save(feature, stored_key).await?;
             if reservation["state"] == "reserved" {
                 let capability = reservation["capability"]
                     .as_str()
@@ -495,7 +467,7 @@ async fn drive_upload(
             current.ok_or_else(|| Error::unavailable("Briefcase upload state is unavailable"))?;
         let upload_id = validate_status(&status, operation_id, row.upload_id)?;
         row.upload_id = Some(upload_id);
-        row.save(feature, stored_key)?;
+        row.save(feature, stored_key).await?;
         if status["state"] == "staged" {
             status = provider
                 .json(
@@ -525,7 +497,7 @@ async fn drive_upload(
             ));
         }
         row.entry_id = Some(entry);
-        row.save(feature, stored_key)?;
+        row.save(feature, stored_key).await?;
         if public {
             let link = provider
                 .json(
@@ -543,7 +515,7 @@ async fn drive_upload(
             }
         }
         row.linked = true;
-        row.save(feature, stored_key)?;
+        row.save(feature, stored_key).await?;
     }
     Ok(())
 }
@@ -812,59 +784,318 @@ mod contract_tests {
 mod namespace_tests {
     use super::*;
 
-    #[test]
-    fn legacy_receipts_retain_operation_and_validate_context_and_input() {
-        let directory = std::env::temp_dir().join(format!("starter-receipts-{}", Uuid::new_v4()));
-        {
-            let store =
-                crate::durable::FeatureStore::open(&directory.join("features.sqlite"), &[7; 32])
-                    .unwrap();
-            let lease = store.lease("account").unwrap();
-            let original = Publication {
-                id: Uuid::new_v4(),
-                context_id: "context".into(),
-                starter: "alice.udd".into(),
-                input_hash: "unchanged".into(),
-                version: Version {
-                    version: "1.0".into(),
-                    commit: "a".repeat(40),
-                    notes: String::new(),
-                    published_at: chrono::Utc::now(),
-                },
-                bundle_hash: "bundle".into(),
-                destination: None,
-                parent_path: "original/path".into(),
-                next_folder: 2,
-                upload_id: Some(Uuid::new_v4()),
-                entry_id: None,
-                linked: false,
-                cancelled: false,
-            };
-            lease.put("publication", "legacy-key", &original).unwrap();
-            let candidates = vec![
-                ("s.udd".into(), "canonical-key".into(), "unchanged".into()),
-                ("alice.udd".into(), "legacy-key".into(), "unchanged".into()),
-            ];
-            let (key, retained) = Publication::retained(&lease, "context", candidates.clone())
-                .unwrap()
-                .unwrap();
-            assert_eq!(key, "legacy-key");
-            assert_eq!(retained.id, original.id);
-            assert_eq!(retained.upload_id, original.upload_id);
-            assert_eq!(retained.parent_path, original.parent_path);
-            assert!(
-                Publication::retained(&lease, "other-account-context", candidates.clone()).is_err()
-            );
-            let mut changed = candidates.clone();
-            changed[1].2 = "changed-content".into();
-            assert!(Publication::retained(&lease, "context", changed).is_err());
-            let mut duplicate = original.clone();
-            duplicate.starter = "s.udd".into();
-            lease
-                .put("publication", "canonical-key", &duplicate)
-                .unwrap();
-            assert!(Publication::retained(&lease, "context", candidates).is_err());
+    #[tokio::test]
+    async fn legacy_receipts_retain_operation_and_validate_context_and_input() {
+        let state = crate::testing::state().await;
+        let lease = state.publications.lease("account").await.unwrap();
+        let original = Publication {
+            id: Uuid::new_v4(),
+            context_id: "context".into(),
+            starter: "alice.udd".into(),
+            input_hash: "unchanged".into(),
+            version: Version {
+                version: "1.0".into(),
+                commit: "a".repeat(40),
+                notes: String::new(),
+                published_at: chrono::Utc::now(),
+            },
+            bundle_hash: "bundle".into(),
+            destination: None,
+            parent_path: "original/path".into(),
+            next_folder: 2,
+            upload_id: Some(Uuid::new_v4()),
+            entry_id: None,
+            linked: false,
+            cancelled: false,
+        };
+        lease
+            .put("publication", "legacy-key", &original)
+            .await
+            .unwrap();
+        let candidates = vec![
+            ("s.udd".into(), "canonical-key".into(), "unchanged".into()),
+            ("alice.udd".into(), "legacy-key".into(), "unchanged".into()),
+        ];
+        let (key, retained) = Publication::retained(&lease, "context", candidates.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(key, "legacy-key");
+        assert_eq!(retained.id, original.id);
+        assert_eq!(retained.upload_id, original.upload_id);
+        assert_eq!(retained.parent_path, original.parent_path);
+        assert!(
+            Publication::retained(&lease, "other-account-context", candidates.clone())
+                .await
+                .is_err()
+        );
+        let mut changed = candidates.clone();
+        changed[1].2 = "changed-content".into();
+        assert!(
+            Publication::retained(&lease, "context", changed)
+                .await
+                .is_err()
+        );
+        let mut duplicate = original.clone();
+        duplicate.starter = "s.udd".into();
+        lease
+            .put("publication", "canonical-key", &duplicate)
+            .await
+            .unwrap();
+        assert!(
+            Publication::retained(&lease, "context", candidates)
+                .await
+                .is_err()
+        );
+    }
+}
+
+/// Whole publications against a made-up Accounts and Briefcase.
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+    use crate::{
+        accounts::Accounts,
+        testing::{ALICE, copies, person},
+    };
+    use axum::{
+        Json, Router,
+        body::Bytes,
+        extract::{Path, State},
+        routing::{get, post, put},
+    };
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    #[derive(Default)]
+    struct Drive {
+        /// Per operation: the upload, its state and its bytes.
+        uploads: HashMap<String, (Uuid, &'static str, Vec<u8>)>,
+        links: usize,
+        /// Accepted, but the answer is lost.
+        lose_next_commit: bool,
+    }
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<Drive>>);
+    impl Fake {
+        fn upload(&self, body: &Value) -> Value {
+            let operation = body["operation_id"].as_str().unwrap();
+            let drive = self.0.lock().unwrap();
+            let (id, state, _) = &drive.uploads[operation];
+            json!({"operation_id":operation,"upload_id":id,"state":state,"capability":"once","published_entry_id":id})
         }
-        std::fs::remove_dir_all(directory).unwrap();
+    }
+    async fn start() -> (Fake, String) {
+        let fake = Fake::default();
+        let operations: Vec<_> = [
+            ("POST", "/obo/folders/create", "3.0.0"),
+            ("POST", "/obo/uploads/reserve", "3.0.0"),
+            ("POST", "/obo/uploads/status", "3.0.0"),
+            ("POST", "/obo/uploads/commit", "3.0.0"),
+            ("POST", "/obo/link-access", "3.0.0"),
+            ("PUT", "/obo/uploads/{upload_id}/content", "2.1.0"),
+        ]
+        .iter()
+        .map(|(method, path, version)| json!({"method":method,"path":path,"version":version}))
+        .collect();
+        let contract = json!({"service":"silicon-briefcase","selected_api_version":"v1","contract_version":"4.1.0","operations":operations});
+        let app = Router::new()
+            .route("/api/version", get(move || async move { Json(contract) }))
+            .route(
+                "/v1/proofs/user-verification",
+                post(|Json(body): Json<Value>| async move {
+                    Json(json!({"kind":"user_verification","issuing_app":"starter","receiving_app":"briefcase",
+                        "user":{"uuid":body["subject_token"]},"scopes":body["scopes"],"proof_token":"sap_test"}))
+                }),
+            )
+            .route(
+                "/api/v1/obo/folders/create",
+                post(|Json(body): Json<Value>| async move {
+                    let path = |name: &str| body[name].as_str().unwrap().to_owned();
+                    Json(json!({"path":format!("{}/{}", path("parent_path"), path("name"))}))
+                }),
+            )
+            .route(
+                "/api/v1/obo/uploads/status",
+                post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
+                    let known = fake
+                        .0
+                        .lock()
+                        .unwrap()
+                        .uploads
+                        .contains_key(body["operation_id"].as_str().unwrap());
+                    if known {
+                        Ok(Json(fake.upload(&body)))
+                    } else {
+                        Err(StatusCode::NOT_FOUND)
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/obo/uploads/reserve",
+                post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
+                    let operation = body["operation_id"].as_str().unwrap().to_owned();
+                    fake.0
+                        .lock()
+                        .unwrap()
+                        .uploads
+                        .entry(operation)
+                        .or_insert((Uuid::new_v4(), "reserved", vec![]));
+                    Json(fake.upload(&body))
+                }),
+            )
+            .route(
+                "/api/v1/obo/uploads/{id}/content",
+                put(|State(fake): State<Fake>, Path(id): Path<Uuid>, bytes: Bytes| async move {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let operation = {
+                        let mut drive = fake.0.lock().unwrap();
+                        let (operation, upload) =
+                            drive.uploads.iter_mut().find(|(_, u)| u.0 == id).unwrap();
+                        assert_eq!(upload.1, "reserved", "bytes were sent twice");
+                        upload.1 = "staged";
+                        upload.2 = bytes.to_vec();
+                        operation.clone()
+                    };
+                    Json(fake.upload(&json!({"operation_id":operation})))
+                }),
+            )
+            .route(
+                "/api/v1/obo/uploads/commit",
+                post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
+                    let lost = {
+                        let mut drive = fake.0.lock().unwrap();
+                        let operation = body["operation_id"].as_str().unwrap();
+                        drive.uploads.get_mut(operation).unwrap().1 = "committed";
+                        std::mem::take(&mut drive.lose_next_commit)
+                    };
+                    if lost {
+                        Err(StatusCode::BAD_GATEWAY)
+                    } else {
+                        Ok(Json(fake.upload(&body)))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/obo/link-access",
+                post(|State(fake): State<Fake>| async move {
+                    fake.0.lock().unwrap().links += 1;
+                    Json(json!({"enabled":true,"effective":true}))
+                }),
+            )
+            .with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (fake, address)
+    }
+    async fn publish_at(s: &AppState, address: &str, version: &str, key: &str) -> Result<Version> {
+        let feature =
+            Feature::open(Accounts::for_test(address), &s.publications, &person(ALICE)).await?;
+        let input = PublishRequest {
+            selector: "latest".into(),
+            version: version.into(),
+            commit: None,
+            notes: "release".into(),
+        };
+        let provider = Provider::new(address)?;
+        let published = publish_with_feature(s, &feature, "s.udd", &input, key, &provider).await;
+        feature.release().await;
+        published
+    }
+
+    #[tokio::test]
+    async fn two_copies_publish_a_version_once_and_continue_each_other() {
+        let (fake, address) = start().await;
+        let (here, there) = copies().await;
+        crate::tests::pushed(&here, "s.udd", crate::Visibility::Public, b"the bundle").await;
+
+        // The same action, sent to both copies at the same time.
+        let key = "an-action-key-of-the-person";
+        let (one, two) = tokio::join!(
+            publish_at(&here, &address, "1.0", key),
+            publish_at(&there, &address, "1.0", key)
+        );
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(one.published_at, two.published_at);
+        // Another action for the same version.
+        let late = publish_at(&there, &address, "1.0", "some-other-action-key").await;
+        assert_eq!(late.unwrap_err().status, StatusCode::CONFLICT);
+
+        // Briefcase has the second version, but this copy never heard it. The other one continues.
+        fake.0.lock().unwrap().lose_next_commit = true;
+        let key = "the-key-of-a-second-action";
+        let lost = publish_at(&here, &address, "1.1", key).await.unwrap_err();
+        assert_eq!(lost.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            crate::catalog::versions(&there.db, "s.udd")
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        publish_at(&there, &address, "1.1", key).await.unwrap();
+
+        let versions = crate::catalog::versions(&here.db, "s.udd").await.unwrap();
+        let names: Vec<_> = versions.iter().map(|v| v.version.as_str()).collect();
+        assert_eq!(names, ["1.0", "1.1"]);
+        {
+            let drive = fake.0.lock().unwrap();
+            assert_eq!(drive.uploads.len(), 2);
+            assert!(drive.uploads.values().all(|u| u.2 == b"the bundle"));
+            assert_eq!(drive.links, 2);
+        }
+        let entries: i64 = sqlx::query_scalar("SELECT count(*) FROM briefcase_entries")
+            .fetch_one(&here.db)
+            .await
+            .unwrap();
+        assert_eq!(entries, 1, "both versions name the same commit");
+    }
+
+    #[tokio::test]
+    async fn a_block_goes_to_briefcase_once() {
+        let (fake, address) = start().await;
+        let (here, there) = copies().await;
+        let bytes = b"# A gene";
+        let block = silicon_starter_core::blocks::Block {
+            id: "g.docker".into(),
+            kind: silicon_starter_core::blocks::BlockKind::Gene,
+            name: "Docker".into(),
+            description: String::new(),
+            owner: "c:alice".into(),
+            owner_uuid: ALICE.into(),
+            visibility: crate::Visibility::Private,
+            version: digest(bytes),
+            downloads: 0,
+            updated_at: chrono::Utc::now(),
+        };
+        let mut entries = Vec::new();
+        for s in [&here, &there] {
+            let accounts = Accounts::for_test(&address);
+            let feature = Feature::open(accounts, &s.publications, &person(ALICE))
+                .await
+                .unwrap();
+            let provider = Provider::new(&address).unwrap();
+            let key = "an-action-key-of-the-person";
+            entries.push(
+                publish_block_with_feature(&feature, &block, bytes, key, &provider)
+                    .await
+                    .unwrap(),
+            );
+            retain_block_intent(&feature, key, &"content")
+                .await
+                .unwrap();
+            if entries.len() == 2 {
+                let other = retain_block_intent(&feature, key, &"other content").await;
+                assert_eq!(other.unwrap_err().status, StatusCode::CONFLICT);
+            }
+            feature.release().await;
+        }
+        assert_eq!(entries[0], entries[1]);
+        let drive = fake.0.lock().unwrap();
+        assert_eq!((drive.uploads.len(), drive.links), (1, 0));
     }
 }

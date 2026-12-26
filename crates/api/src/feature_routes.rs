@@ -3,16 +3,11 @@ use crate::{
     AppState,
     auth::SessionTokens,
     authority::{Error, Feature, Result},
-    durable::FeatureStore,
 };
 use axum::http::{HeaderMap, StatusCode};
 pub(crate) async fn feature(s: &AppState, session: &SessionTokens) -> Result<Feature> {
     let accounts = s.auth.accounts().await?;
-    let store = s
-        .feature_store
-        .get_or_try_init(|| async { FeatureStore::from_env() })
-        .await?;
-    Feature::open(accounts, store, session)
+    Feature::open(accounts, &s.publications, session).await
 }
 pub(crate) fn key(headers: &HeaderMap) -> Result<&str> {
     let mut values = headers.get_all("idempotency-key").iter();
