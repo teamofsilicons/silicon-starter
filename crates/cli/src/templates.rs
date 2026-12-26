@@ -56,6 +56,20 @@ impl SeedOptions {
     }
 }
 
+/// `main` prints an error with `Debug`, which would escape the line breaks of a longer message.
+pub struct Message(pub String);
+impl std::fmt::Display for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+impl std::error::Error for Message {}
+
 pub struct Temporary(pub PathBuf);
 impl Temporary {
     pub fn new(label: &str) -> Self {
@@ -361,6 +375,8 @@ pub fn prepare_push(project: &Path, id: &str) -> Result<()> {
     )?;
     seed::preview(&stage.0)?;
     commit(&stage.0, "Build default Starter preview")?;
+    // Before the preview reaches the project, so that a refused push changes nothing.
+    local::ensure_publishable_preview(project, &stage.0).map_err(Message)?;
     local::validate_checkout(&stage.0)?;
     local::run_git(
         project,

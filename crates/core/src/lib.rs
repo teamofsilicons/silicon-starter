@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
 pub mod blocks;
+mod credentials;
 pub mod local;
 pub mod seed;
 pub mod template;

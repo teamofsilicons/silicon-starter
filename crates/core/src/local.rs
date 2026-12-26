@@ -1,6 +1,6 @@
 //! Small, stateful helpers used by the CLI. The public core types stay stateless;
 //! this module only shells out to the user's installed git.
-use crate::validate_silicon_yaml;
+use crate::{credentials, validate_silicon_yaml};
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
@@ -184,24 +184,24 @@ pub fn head(dir: impl AsRef<Path>) -> Result<String, String> {
     ensure_main(&dir)?;
     run_git(dir, ["rev-parse", "HEAD"].as_ref())
 }
+/// Check what a push sends: `main` with its whole history. It must not contain the saved answers
+/// or real credentials. This only reads, and an error never contains what was found.
 pub fn ensure_publishable_history(dir: impl AsRef<Path>) -> Result<(), String> {
-    if !run_git(&dir, &["ls-files", "--", ".starterbase/.state"])?.is_empty()
-        || !run_git(
-            &dir,
-            &[
-                "log",
-                "-1",
-                "--format=%H",
-                "main",
-                "--",
-                ".starterbase/.state",
-            ],
-        )?
-        .is_empty()
-    {
-        return Err(".starterbase/.state contains private answers and must not appear in publishable Git history; create a clean starter from the ingredients without instance state".into());
+    if !run_git(&dir, &["ls-files", "--", ".starterbase/.state"])?.is_empty() {
+        return Err(credentials::SAVED_ANSWERS.into());
     }
-    Ok(())
+    credentials::check_main(dir.as_ref())
+}
+/// The same check for a release, which can be any commit (a full ID).
+pub fn ensure_publishable_commit(dir: impl AsRef<Path>, commit: &str) -> Result<(), String> {
+    credentials::check_commit(dir.as_ref(), commit)
+}
+/// The same check for the default preview of `project`, built and committed in `preview`.
+pub fn ensure_publishable_preview(
+    project: impl AsRef<Path>,
+    preview: impl AsRef<Path>,
+) -> Result<(), String> {
+    credentials::check_preview(project.as_ref(), preview.as_ref())
 }
 pub fn bundle(dir: impl AsRef<Path>) -> Result<(PathBuf, String), String> {
     ensure_publishable_history(&dir)?;
