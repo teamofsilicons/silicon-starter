@@ -81,7 +81,12 @@ beside() {
   docker cp -q deploy/pods/two-copies/neighbours.py "$id-beside-$1:/neighbours.py"
   docker start "$id-beside-$1" >/dev/null
 }
-for _ in $(seq 60); do docker exec "$id-postgres" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.5; done
+for _ in $(seq 120); do docker exec "$id-postgres" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.5; done
+# The test bucket needs a few seconds to start, and longer on a busy computer.
+for _ in $(seq 120); do
+  docker exec "$id-test" python -c 'import http.client as h; c = h.HTTPConnection("files", 9090, timeout=5); c.request("GET", "/"); c.getresponse()' 2>/dev/null && break
+  sleep 0.5
+done
 docker exec "$id-postgres" psql -qU postgres -c 'CREATE DATABASE former' -c 'CREATE DATABASE new'
 beside 1; beside 2
 

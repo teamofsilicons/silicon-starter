@@ -65,7 +65,12 @@ beside() {
 }
 copy() { docker run -d --name "$id-copy-$1" --network "container:$id-beside-$1" "${box[@]}" "${settings[@]}" "$image" serve >/dev/null; }
 
-for _ in $(seq 60); do docker exec "$id-postgres" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.5; done
+for _ in $(seq 120); do docker exec "$id-postgres" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.5; done
+# The test bucket needs a few seconds to start, and longer on a busy computer.
+for _ in $(seq 120); do
+  docker exec "$id-test" python -c 'import http.client as h; c = h.HTTPConnection("files", 9090, timeout=5); c.request("GET", "/"); c.getresponse()' 2>/dev/null && break
+  sleep 0.5
+done
 echo "Tables"
 for _ in 1 2; do docker run --rm --network "$id" "${box[@]}" "${settings[@]}" "$image" migrate; done
 echo "  ok   migrate can run twice"
