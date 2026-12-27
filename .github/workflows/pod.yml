@@ -17,7 +17,7 @@ on:
       - .github/workflows/pod.yml
       - "!**/*.md"
   push:
-    branches: [main]
+    branches: [staging]
     paths: *backend
 
 permissions:
