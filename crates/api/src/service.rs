@@ -11,7 +11,10 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     future::Future,
-    sync::{Mutex, atomic::{AtomicU64, Ordering}},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::net::TcpListener;
@@ -29,21 +32,41 @@ pub(crate) struct HealthMetrics {
 
 impl HealthMetrics {
     pub(crate) fn new() -> Self {
-        Self { started: Instant::now(), requests_total: AtomicU64::new(0), requests_by_endpoint: Mutex::new(HashMap::new()) }
+        Self {
+            started: Instant::now(),
+            requests_total: AtomicU64::new(0),
+            requests_by_endpoint: Mutex::new(HashMap::new()),
+        }
     }
     pub(crate) fn record(&self, endpoint: &str) {
         self.requests_total.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut counts) = self.requests_by_endpoint.lock() { *counts.entry(endpoint.to_owned()).or_default() += 1; }
+        if let Ok(mut counts) = self.requests_by_endpoint.lock() {
+            *counts.entry(endpoint.to_owned()).or_default() += 1;
+        }
     }
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         let memory_used = proc_kb("VmRSS");
         let memory_total = proc_kb_from("/proc/meminfo", "MemTotal");
-        let (storage_used, storage_total) = std::process::Command::new("df").args(["-Pk", "."]).output().ok()
+        let (storage_used, storage_total) = std::process::Command::new("df")
+            .args(["-Pk", "."])
+            .output()
+            .ok()
             .and_then(|output| String::from_utf8(output.stdout).ok())
             .and_then(|text| text.lines().last().map(str::to_owned))
-            .and_then(|line| { let fields: Vec<_> = line.split_whitespace().collect(); Some((fields.get(2)?.parse::<u64>().ok()? * 1024, fields.get(1)?.parse::<u64>().ok()? * 1024)) })
-            .map(|(used, total)| (Some(used), Some(total))).unwrap_or((None, None));
-        let requests_by_endpoint = self.requests_by_endpoint.lock().map(|counts| counts.clone()).unwrap_or_default();
+            .and_then(|line| {
+                let fields: Vec<_> = line.split_whitespace().collect();
+                Some((
+                    fields.get(2)?.parse::<u64>().ok()? * 1024,
+                    fields.get(1)?.parse::<u64>().ok()? * 1024,
+                ))
+            })
+            .map(|(used, total)| (Some(used), Some(total)))
+            .unwrap_or((None, None));
+        let requests_by_endpoint = self
+            .requests_by_endpoint
+            .lock()
+            .map(|counts| counts.clone())
+            .unwrap_or_default();
         json!({"status":"ok", "service":"silicon-starter", "uptime_seconds":self.started.elapsed().as_secs(),
             "memory":{"used_bytes":memory_used.map(|value| value * 1024),"total_bytes":memory_total.map(|value| value * 1024)},
             "storage":{"used_bytes":storage_used,"total_bytes":storage_total},
@@ -52,9 +75,19 @@ impl HealthMetrics {
     }
 }
 
-fn proc_kb(key: &str) -> Option<u64> { proc_kb_from("/proc/self/status", key) }
+fn proc_kb(key: &str) -> Option<u64> {
+    proc_kb_from("/proc/self/status", key)
+}
 fn proc_kb_from(path: &str, key: &str) -> Option<u64> {
-    std::fs::read_to_string(path).ok()?.lines().find_map(|line| { let (name, value) = line.split_once(':')?; (name == key).then(|| value.split_whitespace().next()?.parse::<u64>().ok()).flatten() })
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            (name == key)
+                .then(|| value.split_whitespace().next()?.parse::<u64>().ok())
+                .flatten()
+        })
 }
 
 /// One JSON line per message on standard output. Libraries report only problems: what they say in
@@ -197,7 +230,11 @@ pub(crate) async fn ready(State(s): State<AppState>) -> (StatusCode, Json<serde_
 
 /// One line per request that failed. The route's pattern, never the address itself: that can hold
 /// names and secrets.
-pub(crate) async fn log_failures(State(state): State<AppState>, request: Request, next: Next) -> Response {
+pub(crate) async fn log_failures(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
     let method = request.method().clone();
     let route = request
         .extensions()
@@ -207,7 +244,10 @@ pub(crate) async fn log_failures(State(state): State<AppState>, request: Request
     let started = Instant::now();
     let request_path = request.uri().path().to_owned();
     let response = next.run(request).await;
-    if !matches!(request_path.as_str(), "/health" | "/healthz" | "/readyz" | "/health/live" | "/health/ready") {
+    if !matches!(
+        request_path.as_str(),
+        "/health" | "/healthz" | "/readyz" | "/health/live" | "/health/ready"
+    ) {
         state.health.record(&route);
     }
     let status = response.status().as_u16();
