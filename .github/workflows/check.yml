@@ -3,7 +3,7 @@ name: Check Starter
 # Started by hand for now: Actions, Check Starter, Run workflow. To run it by itself again, add
 #   pull_request:
 #   push:
-#     branches: [main]
+#     branches: [staging]
 on:
   workflow_dispatch:
 
