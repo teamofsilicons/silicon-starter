@@ -49,7 +49,7 @@ pub async fn run(selector: &str, version: Option<&str>, notes: Option<&str>) -> 
     if snapshot.saved.is_none() {
         return Err("publishing requires a saved login; explicitly use starter context bind for this checkout".into());
     }
-    let request_path = format!("/api/v1/starters/{}/publish", binding.id);
+    let request_path = format!("/api/starters/{}/publish", binding.id);
     let body = if selector == "retry" {
         None
     } else {

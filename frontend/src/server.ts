@@ -11,7 +11,7 @@ const read = cache(async (url: string): Promise<unknown> => {
     return response.ok ? await response.json() : undefined;
   } catch { return undefined; }
 });
-export const load = <T,>(path: string) => read(`${starterBackend()}/api/v1/${path}`) as Promise<T | undefined>;
+export const load = <T,>(path: string) => read(`${starterBackend()}/api/${path}`) as Promise<T | undefined>;
 
 /** The public registry, without each starter's configuration, which no list shows. */
 export const loadCatalog = async () => (await load<(Starter | Block)[]>('search'))?.map(item => 'yaml' in item ? { ...item, yaml: '' } : item);

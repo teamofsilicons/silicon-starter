@@ -516,14 +516,14 @@ async fn a_server_stops_without_losing_a_request() {
         .execute(&mut *other)
         .await
         .unwrap();
-    let running = format!("{address}/api/v1/starters/s.udd/download");
+    let running = format!("{address}/api/starters/s.udd/download");
     let running = tokio::spawn(reqwest::Client::new().get(running).send());
     tokio::time::sleep(Duration::from_millis(300)).await;
     stop.send(()).unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(ask("/readyz").await.unwrap(), 503);
     assert_eq!(ask("/healthz").await.unwrap(), 200);
-    assert_eq!(ask("/api/v1/starters/s.udd").await.unwrap(), 200);
+    assert_eq!(ask("/api/starters/s.udd").await.unwrap(), 200);
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert!(ask("/healthz").await.is_err());
     assert!(!running.is_finished() && !server.is_finished());
@@ -545,7 +545,7 @@ async fn a_request_that_hangs_does_not_keep_the_server() {
         .await
         .unwrap();
     let hanging = tokio::spawn(reqwest::get(format!(
-        "{address}/api/v1/starters/s.udd/download"
+        "{address}/api/starters/s.udd/download"
     )));
     service::serve(
         listener,

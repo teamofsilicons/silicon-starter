@@ -60,7 +60,7 @@ def starters(alice, bob):
     commit = (WORK / "garden.commit").read_text().strip()
     push = {"commit": commit, "bundle_base64": bundle, "yaml": YAML, "message": "m"}
     new = {"id": "s.open", "name": "Open", "description": "d", "yaml": YAML, "tags": ["t"]}
-    base = "/api/v1/starters"
+    base = "/api/starters"
     call(201, "POST", base, new, alice, has="c:alice")
     call(201, "POST", base, {**new, "id": "s.hidden", "visibility": "private"}, alice)
     call(201, "POST", base, {**new, "id": "s.draft"}, alice)
@@ -75,9 +75,9 @@ def starters(alice, bob):
     call(415, "POST", base, b"{}", {**alice, "content-type": "text/plain"})
     call(403, "POST", base, {**new, "id": "s.bad"}, {**alice, "origin": "https://example.com"})
     for who, sees in ((alice, True), (bob, False), ({}, False)):
-        for path in (base, f"{base}?q=open", "/api/v1/search?q=open", "/api/v1/search", f"{base}?owner=c:alice"):
+        for path in (base, f"{base}?q=open", "/api/search?q=open", "/api/search", f"{base}?owner=c:alice"):
             call(200, "GET", path, headers=who, has="s.open")
-        for path in (base, "/api/v1/search?q=hidden", f"{base}?visibility=private"):
+        for path in (base, "/api/search?q=hidden", f"{base}?visibility=private"):
             call(200, "GET", path, headers=who, **({"has": "s.hidden"} if sees else {"hasnt": "s.hidden"}))
     call(400, "GET", f"{base}?visibility=secret")
     call(200, "GET", f"{base}?owner=c:nobody", hasnt="s.open")
@@ -160,7 +160,7 @@ def starters(alice, bob):
 
 
 def blocks(alice, bob):
-    base = "/api/v1/blocks"
+    base = "/api/blocks"
     gene = {"id": "g.open", "description": "d", "text": "# Text ä"}
     part = {"id": "i.part", "archive_base64": packed("isi.yaml", "isi:\n  part:\n    model: fast\n")}
     tool = {"id": "f.tool", "archive_base64": packed("function.yaml", "functions:\n  tool:\n    description: d\n")}
@@ -181,7 +181,7 @@ def blocks(alice, bob):
     call(400, "POST", base, {"id": "i.part", "archive_base64": packed("other.txt", "x")}, alice | key())
     call(413, "POST", base, {"id": "i.part", "archive_base64": "A" * (BLOCK_LIMIT + 10)}, alice | key())
     for who, sees in ((alice, True), (bob, False), ({}, False)):
-        for path in (base, f"{base}?q=SECOND", "/api/v1/search?q=open"):
+        for path in (base, f"{base}?q=SECOND", "/api/search?q=open"):
             call(200, "GET", path, headers=who, has="g.open")
         call(200, "GET", base, headers=who, **({"has": "g.hidden"} if sees else {"hasnt": "g.hidden"}))
     call(400, "GET", f"{base}?visibility=secret")
@@ -234,9 +234,9 @@ def sign_ins(alice):
 
     call(200, "GET", "/auth/cli/status", headers=alice, has='"authenticated":true')
     call(200, "GET", "/auth/cli/status", has='"authenticated":false')
-    call(401, "GET", "/api/v1/starters", headers={"x-starter-session": "unknown", "x-starter-context": "unknown"})
-    call(409, "GET", "/api/v1/starters", headers={**alice, "x-starter-context": "other"}, has="context_changed")
-    call(409, "GET", "/api/v1/starters", headers={"x-starter-context": "other"})
+    call(401, "GET", "/api/starters", headers={"x-starter-session": "unknown", "x-starter-context": "unknown"})
+    call(409, "GET", "/api/starters", headers={**alice, "x-starter-context": "other"}, has="context_changed")
+    call(409, "GET", "/api/starters", headers={"x-starter-context": "other"})
 
     call(307, "GET", "/auth/login?identity_kind=carbon&return_to=%2Fexplore")
     call(400, "GET", "/auth/login?identity_kind=silicon")
@@ -288,7 +288,7 @@ def sign_ins(alice):
     call(200, "GET", "/auth/session", headers=cookie(), has="c:hugo")
     gone = sign_in(COPIES[0], "ivan")
     call(200, "POST", "/auth/logout", headers=gone, has='"authenticated":false')
-    call(401, "GET", "/api/v1/starters", headers=gone)
+    call(401, "GET", "/api/starters", headers=gone)
     call(200, "POST", "/auth/logout", has='"authenticated":false')
 
 
@@ -308,11 +308,11 @@ def webhook(alice):
 
     send(204, event)
     send(204, event)
-    call(200, "GET", "/api/v1/starters/s.open", has="c:alice-2")
-    call(200, "GET", "/api/v1/blocks/g.open", has="c:alice-2")
+    call(200, "GET", "/api/starters/s.open", has="c:alice-2")
+    call(200, "GET", "/api/blocks/g.open", has="c:alice-2")
     older = {**event, "event_id": "calls-2", "occurred_at": "2026-12-26T01:02:03.123456788Z"}
     send(204, {**older, "data": {**event["data"], "account": {"id": "c:older"}}})
-    call(200, "GET", "/api/v1/starters/s.open", has="c:alice-2")
+    call(200, "GET", "/api/starters/s.open", has="c:alice-2")
     send(204, {**event, "event_id": "calls-3", "type": "something.else"})
     send(401, event, secret=b"wrong")
     send(401, event, age=400)
@@ -329,7 +329,7 @@ def browser_rules():
     for origin, allowed in ((WEBSITE, WEBSITE), ("https://example.com", None)):
         import http.client
         connection = http.client.HTTPConnection(COPIES[0], 8080, timeout=30)
-        connection.request("OPTIONS", "/api/v1/blocks", headers={
+        connection.request("OPTIONS", "/api/blocks", headers={
             "origin": origin, "access-control-request-method": "POST", "access-control-request-headers": "x-starter-upload",
         })
         response = connection.getresponse()

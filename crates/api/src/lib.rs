@@ -56,6 +56,8 @@ pub struct AppState {
     pub(crate) publications: durable::FeatureStore,
     /// This copy is about to end; see service.rs.
     pub(crate) stopping: Arc<AtomicBool>,
+    /// Process-local counters exposed by `/health`.
+    pub(crate) health: Arc<service::HealthMetrics>,
     /// Sign-ins of tests, which have no Silicon Accounts to ask.
     #[cfg(test)]
     pub(crate) signed_in: Arc<HashMap<String, auth::SessionTokens>>,
@@ -66,6 +68,7 @@ impl AppState {
             auth: Arc::new(auth::AuthState::new(db.clone(), sealer.clone())),
             publications: durable::FeatureStore::new(db.clone(), objects.clone(), sealer),
             stopping: Arc::default(),
+            health: Arc::new(service::HealthMetrics::new()),
             #[cfg(test)]
             signed_in: Arc::default(),
             db,
@@ -103,28 +106,29 @@ struct PublishRequest {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
-        .route("/healthz", get(health))
+        .route("/health", get(health))
+        .route("/healthz", get(healthz))
         .route("/readyz", get(service::ready))
-        .route("/api/v1/starters", get(list).post(create))
-        .route("/api/v1/search", get(search))
-        .route("/api/v1/blocks", get(blocks::list).post(blocks::publish))
-        .route("/api/v1/blocks/{id}", get(blocks::show))
-        .route("/api/v1/blocks/{id}/versions", get(blocks::versions))
-        .route("/api/v1/blocks/{id}/content", get(blocks::content))
-        .route("/api/v1/blocks/{id}/download", get(blocks::download))
+        .route("/api/starters", get(list).post(create))
+        .route("/api/search", get(search))
+        .route("/api/blocks", get(blocks::list).post(blocks::publish))
+        .route("/api/blocks/{id}", get(blocks::show))
+        .route("/api/blocks/{id}/versions", get(blocks::versions))
+        .route("/api/blocks/{id}/content", get(blocks::content))
+        .route("/api/blocks/{id}/download", get(blocks::download))
         .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
-        .route("/api/v1/starters/{id}", get(show))
-        .route("/api/v1/starters/{id}/versions", get(versions))
-        .route("/api/v1/starters/{id}/star", post(star))
-        .route("/api/v1/starters/{id}/fork", post(fork))
-        .route("/api/v1/starters/{id}/archive", get(archive))
-        .route("/api/v1/starters/{id}/files", get(files))
-        .route("/api/v1/starters/{id}/download", get(archive))
-        .route("/api/v1/starters/{id}/push", post(push))
-        .route("/api/v1/starters/{id}/publish", post(publish))
-        .route("/api/v1/starters/{id}/commits", get(commits))
+        .route("/api/starters/{id}", get(show))
+        .route("/api/starters/{id}/versions", get(versions))
+        .route("/api/starters/{id}/star", post(star))
+        .route("/api/starters/{id}/fork", post(fork))
+        .route("/api/starters/{id}/archive", get(archive))
+        .route("/api/starters/{id}/files", get(files))
+        .route("/api/starters/{id}/download", get(archive))
+        .route("/api/starters/{id}/push", post(push))
+        .route("/api/starters/{id}/publish", post(publish))
+        .route("/api/starters/{id}/commits", get(commits))
         .route(
-            "/api/v1/starters/{id}/discussions",
+            "/api/starters/{id}/discussions",
             get(discussions).post(add_discussion),
         )
         .route("/auth/login", get(auth_login))
@@ -165,17 +169,26 @@ pub fn router(state: AppState) -> Router {
                     HeaderName::from_static("x-accounts-timestamp"),
                 ]),
         )
-        .layer(axum::middleware::from_fn(service::log_failures))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), service::log_failures))
 }
 /// The files bucket did not do it; the person can try again.
 fn no_file(error: String) -> StatusCode {
     tracing::error!(error, "the files bucket did not answer a request");
     StatusCode::SERVICE_UNAVAILABLE
 }
-async fn health() -> Json<serde_json::Value> {
-    Json(
-        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":endpoints::accounts_backend().ok()}),
-    )
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(state.health.snapshot())
+}
+
+/// The Kubernetes liveness response retained for existing probes. Detailed process metrics live at `/health`.
+async fn healthz() -> Json<serde_json::Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "silicon-starter",
+        "api_version": "v1",
+        "version": env!("CARGO_PKG_VERSION"),
+        "accounts_url": endpoints::accounts_backend().ok(),
+    }))
 }
 async fn authenticated_session(
     s: &AppState,

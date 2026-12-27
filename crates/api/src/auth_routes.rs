@@ -62,7 +62,7 @@ pub(super) async fn context_guard(
 ) -> Response {
     // The website's page sends large publications here itself. Its cookie stays with the
     // website, so a permission stands in for the session, and every check below applies.
-    if request.uri().path() == "/api/v1/blocks"
+    if request.uri().path() == "/api/blocks"
         && let Some(permission) = request.headers_mut().remove("x-starter-upload")
     {
         let session = s

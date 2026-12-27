@@ -331,7 +331,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let b = local::load_binding(".")?;
                     request(
                         &api,
-                        &format!("/api/v1/starters/{}/versions", b.id),
+                        &format!("/api/starters/{}/versions", b.id),
                         Method::GET,
                         None,
                     )
@@ -362,7 +362,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let b = local::load_binding(".")?;
                 request(
                     &api,
-                    &format!("/api/v1/starters/{}/versions", b.id),
+                    &format!("/api/starters/{}/versions", b.id),
                     Method::GET,
                     None,
                 )
@@ -379,7 +379,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Search { q } => {
             request(
                 &api,
-                &format!("/api/v1/search?q={}", encode(&q)),
+                &format!("/api/search?q={}", encode(&q)),
                 Method::GET,
                 None,
             )
@@ -388,15 +388,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Show { id } => {
             if blocks::is_block(&id) {
                 silicon_starter_core::blocks::parse_id(&id)?;
-                request(&api, &format!("/api/v1/blocks/{id}"), Method::GET, None).await?
+                request(&api, &format!("/api/blocks/{id}"), Method::GET, None).await?
             } else {
-                request(&api, &format!("/api/v1/starters/{id}"), Method::GET, None).await?
+                request(&api, &format!("/api/starters/{id}"), Method::GET, None).await?
             }
         }
         Command::Star { id } => {
             authed_request(
                 &api,
-                &format!("/api/v1/starters/{id}/star"),
+                &format!("/api/starters/{id}/star"),
                 Method::POST,
                 None,
             )
@@ -405,7 +405,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Fork { id } => {
             authed_request(
                 &api,
-                &format!("/api/v1/starters/{id}/fork"),
+                &format!("/api/starters/{id}/fork"),
                 Method::POST,
                 None,
             )
@@ -414,7 +414,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Discussions { id } => {
             request(
                 &api,
-                &format!("/api/v1/starters/{id}/discussions"),
+                &format!("/api/starters/{id}/discussions"),
                 Method::GET,
                 None,
             )
@@ -423,7 +423,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Discuss { id, body, parent } => {
             authed_request(
                 &api,
-                &format!("/api/v1/starters/{id}/discussions"),
+                &format!("/api/starters/{id}/discussions"),
                 Method::POST,
                 Some(json!({"body":body,"parent_id":parent})),
             )
@@ -433,7 +433,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Daemon { once, background } => daemon(&api, once, background).await?,
         Command::Webhook { url, secret } => webhook(&url, secret.as_deref())?,
         Command::Unhook => unhook()?,
-        Command::List => request(&api, "/api/v1/starters", Method::GET, None).await?,
+        Command::List => request(&api, "/api/starters", Method::GET, None).await?,
     }
     Ok(())
 }
@@ -509,7 +509,7 @@ async fn new_starter(api: &str, v: &str, id: &str) -> Result<(), Box<dyn std::er
     validate_silicon_yaml(&fs::read_to_string("silicon.yaml")?).map_err(|e| e.to_string())?;
     let value = authed_request_value(
         api,
-        "/api/v1/starters",
+        "/api/starters",
         Method::POST,
         Some(json!({"id":id,"name":id,"description":"","visibility":v,"yaml":SEED_YAML})),
     )
@@ -564,7 +564,7 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     let body = json!({"commit":commit,"bundle_base64":B64.encode(fs::read(&path)?),"yaml":yaml,"message":"local main"});
     let result = context
         .request(
-            &format!("/api/v1/starters/{}/push", b.id),
+            &format!("/api/starters/{}/push", b.id),
             Method::POST,
             Some(body.clone()),
             None,
@@ -575,12 +575,12 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     match result {
         Ok(v) => println!("{v}"),
         Err(e) if e.to_string().contains("404") => {
-            context.request("/api/v1/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
+            context.request("/api/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
             println!(
                 "{}",
                 context
                     .request(
-                        &format!("/api/v1/starters/{}/push", b.id),
+                        &format!("/api/starters/{}/push", b.id),
                         Method::POST,
                         Some(body),
                         None,
@@ -670,7 +670,7 @@ async fn pull(
     };
     let archive = context
         .request(
-            &format!("/api/v1/starters/{id}/archive{query}"),
+            &format!("/api/starters/{id}/archive{query}"),
             Method::GET,
             None,
             None,

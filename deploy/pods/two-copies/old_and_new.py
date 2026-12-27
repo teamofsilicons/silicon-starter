@@ -31,21 +31,21 @@ def fill():
         name = f"s.sample-{n}"
         body = {"id": name, "name": ["", "Näme 🌱", LONG[:3000]][n % 3], "description": ["", "x", LONG][n % 3], "yaml": YAML + "# " + LONG[: n * 900].replace("\n", " "),
                 "visibility": "private" if n % 5 == 4 else "public", "tags": [[], ["a"], ["ü", "", "🎈"]][n % 3]}
-        good(OLD, "POST", "/api/v1/starters", body, owner)
+        good(OLD, "POST", "/api/starters", body, owner)
         names.append(name)
         if n % 4 == 3:
             continue  # a draft without a bundle
         for number, (bundle, commit) in enumerate(bundles if n % 2 else bundles[:1]):
             push = {"commit": commit, "bundle_base64": base64.b64encode(bundle).decode(), "yaml": body["yaml"], "message": "m"}
-            good(OLD, "POST", f"/api/v1/starters/{name}/push", push, owner)
-            good(OLD, "POST", f"/api/v1/starters/{name}/publish", {"selector": "latest", "version": f"1.{number}", "commit": commit, "notes": ["", "n 🎉"][number % 2]}, owner | key())
+            good(OLD, "POST", f"/api/starters/{name}/push", push, owner)
+            good(OLD, "POST", f"/api/starters/{name}/publish", {"selector": "latest", "version": f"1.{number}", "commit": commit, "notes": ["", "n 🎉"][number % 2]}, owner | key())
         for person in list(people.values())[: n % 4]:
             if body["visibility"] == "public":
-                said = good(OLD, "POST", f"/api/v1/starters/{name}/discussions", {"body": LONG[: 10 + n]}, person)
-                good(OLD, "POST", f"/api/v1/starters/{name}/discussions", {"body": "reply", "parent_id": said["id"]}, person)
-                good(OLD, "POST", f"/api/v1/starters/{name}/star", headers=person)
-                good(OLD, "GET", f"/api/v1/starters/{name}/archive")
-    fork = good(OLD, "POST", "/api/v1/starters/s.sample-1/fork", headers=people["carol"])
+                said = good(OLD, "POST", f"/api/starters/{name}/discussions", {"body": LONG[: 10 + n]}, person)
+                good(OLD, "POST", f"/api/starters/{name}/discussions", {"body": "reply", "parent_id": said["id"]}, person)
+                good(OLD, "POST", f"/api/starters/{name}/star", headers=person)
+                good(OLD, "GET", f"/api/starters/{name}/archive")
+    fork = good(OLD, "POST", "/api/starters/s.sample-1/fork", headers=people["carol"])
     names.append(fork["id"])
     blocks = []
     for n in range(9):
@@ -60,9 +60,9 @@ def fill():
                 body["archive_base64"] = zipped("isi.yaml", f"isi:\n  part-{n}:\n    model: fast\n# {version}\n")
             else:
                 body["archive_base64"] = zipped("function.yaml", f"functions:\n  part-{n}:\n    description: x\n# {version}\n")
-            code, answer, _ = ask(OLD, "POST", "/api/v1/blocks", body, owner | key())
+            code, answer, _ = ask(OLD, "POST", "/api/blocks", body, owner | key())
             assert code == 201, (name, code, answer[:300])
-        good(OLD, "GET", f"/api/v1/blocks/{name}/download", headers=owner)
+        good(OLD, "GET", f"/api/blocks/{name}/download", headers=owner)
         blocks.append(name)
     code, _, cookies = ask(OLD, "POST", "/auth/attempt", {"identity_kind": "carbon"}, {"origin": WEBSITE})
     half = "; ".join(cookies)
@@ -74,17 +74,17 @@ def fill():
 def answers():
     saved = json.loads((WORK / "people.json").read_text())
     who = {"nobody": {}, **saved["people"]}
-    paths = ["/api/v1/starters", "/api/v1/starters?q=n%C3%A4me", "/api/v1/starters?visibility=private", "/api/v1/blocks", "/api/v1/blocks?q=part",
-             "/api/v1/search?q=sample", "/api/v1/search", "/api/v1/starters/s.nothing", "/auth/cli/status"]
-    paths += [f"/api/v1/starters/{n}{p}" for n in saved["names"] for p in ("", "/versions", "/commits", "/files", "/discussions")]
-    paths += [f"/api/v1/blocks/{n}{p}" for n in saved["blocks"] for p in ("", "/versions", "/content")]
+    paths = ["/api/starters", "/api/starters?q=n%C3%A4me", "/api/starters?visibility=private", "/api/blocks", "/api/blocks?q=part",
+             "/api/search?q=sample", "/api/search", "/api/starters/s.nothing", "/auth/cli/status"]
+    paths += [f"/api/starters/{n}{p}" for n in saved["names"] for p in ("", "/versions", "/commits", "/files", "/discussions")]
+    paths += [f"/api/blocks/{n}{p}" for n in saved["blocks"] for p in ("", "/versions", "/content")]
     return saved, who, paths
 
 
 def one(copy, path, headers):
     code, body, _ = ask(copy, "GET", path, headers=headers)
     # Today's order of starters is random, so lists of them are compared by id.
-    if path.startswith(("/api/v1/starters?", "/api/v1/search")) or path == "/api/v1/starters":
+    if path.startswith(("/api/starters?", "/api/search")) or path == "/api/starters":
         body = b"\n".join(sorted(json.dumps(x, sort_keys=True).encode() for x in json.loads(body)))
     return [code, hashlib.sha256(body).hexdigest(), len(body)]
 
@@ -95,8 +95,8 @@ def all_of(copy):
         jobs = {f"{name} {path}": many.submit(one, copy, path, headers) for name, headers in who.items() for path in paths}
         seen = {name: job.result() for name, job in jobs.items()}
     for n in saved["names"]:  # last, because each one counts a download
-        owner = next((h for h in who.values() if h and ask(copy, "GET", f"/api/v1/starters/{n}", headers=h)[0] == 200), {})
-        code, body, _ = ask(copy, "GET", f"/api/v1/starters/{n}/archive", headers=owner)
+        owner = next((h for h in who.values() if h and ask(copy, "GET", f"/api/starters/{n}", headers=h)[0] == 200), {})
+        code, body, _ = ask(copy, "GET", f"/api/starters/{n}/archive", headers=owner)
         seen[f"archive {n}"] = [code, hashlib.sha256(body).hexdigest(), len(body)]
     return seen
 
@@ -127,8 +127,8 @@ def after():
     passed("the sign-in that was half finished on today's server is finished on the new one")
     owner = saved["people"]["alice"]
     release = {"selector": "latest", "version": "9.0", "notes": "after the move"}
-    good(COPIES[0], "POST", "/api/v1/starters/s.sample-0/publish", release, owner | key())
-    assert good(COPIES[1], "GET", "/api/v1/starters/s.sample-0/versions")[-1]["version"] == "9.0"
+    good(COPIES[0], "POST", "/api/starters/s.sample-0/publish", release, owner | key())
+    assert good(COPIES[1], "GET", "/api/starters/s.sample-0/versions")[-1]["version"] == "9.0"
     passed("a moved starter can be released again by its owner")
 
 
