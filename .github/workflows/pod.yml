@@ -4,6 +4,7 @@ name: Pod
 # nothing.
 on:
   pull_request:
+    branches: [staging]
     paths: &backend
       - crates/api/**
       - crates/core/**
