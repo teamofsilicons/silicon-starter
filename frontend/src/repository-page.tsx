@@ -21,7 +21,7 @@ export function RepositoryShell({ id, initial, children }: { id: string; initial
   const { ready, session, login } = useSession();
   const section = useParams<{ path?: string[] }>().path?.[0] || 'code';
   const tab = ['tree', 'blob'].includes(section) ? 'code' : section;
-  const base = `/api/starters/${encodeURIComponent(id)}`;
+  const base = `/api/v1/starters/${encodeURIComponent(id)}`;
   const starter = useResource<Starter>(base, initial.starter);
   const repository = useResource<Repository>(`${base}/files`, initial.repository);
   const versions = useResource<Version[]>(`${base}/versions`, initial.versions);

@@ -402,7 +402,7 @@ async fn drive_upload(
                     feature,
                     row,
                     "briefcase.folders.create",
-                    "/api/obo/folders/create",
+                    "/api/v1/obo/folders/create",
                     &json!({"operation_id":op,"parent_path":row.parent_path,"name":name}),
                 )
                 .await?;
@@ -422,7 +422,7 @@ async fn drive_upload(
                 feature,
                 row,
                 "briefcase.uploads.status",
-                "/api/obo/uploads/status",
+                "/api/v1/obo/uploads/status",
                 &json!({"operation_id":operation_id}),
             )
             .await;
@@ -445,7 +445,7 @@ async fn drive_upload(
             if digest(&bytes) != row.bundle_hash {
                 return Err(Error::conflict("The saved publication content changed"));
             }
-            let reservation=provider.json(feature,row,"briefcase.uploads.reserve","/api/obo/uploads/reserve",&json!({"operation_id":operation_id,"parent_path":row.parent_path,"name":filename,"content_type":"application/octet-stream","size":bytes.len(),"sha256":row.bundle_hash})).await?;
+            let reservation=provider.json(feature,row,"briefcase.uploads.reserve","/api/v1/obo/uploads/reserve",&json!({"operation_id":operation_id,"parent_path":row.parent_path,"name":filename,"content_type":"application/octet-stream","size":bytes.len(),"sha256":row.bundle_hash})).await?;
             let upload_id = validate_status(&reservation, operation_id, row.upload_id)?;
             row.upload_id = Some(upload_id);
             row.save(feature, stored_key).await?;
@@ -474,7 +474,7 @@ async fn drive_upload(
                     feature,
                     row,
                     "briefcase.uploads.commit",
-                    "/api/obo/uploads/commit",
+                    "/api/v1/obo/uploads/commit",
                     &json!({"operation_id":operation_id,"upload_id":upload_id}),
                 )
                 .await?;
@@ -504,7 +504,7 @@ async fn drive_upload(
                     feature,
                     row,
                     "briefcase.link_access.update",
-                    "/api/obo/link-access",
+                    "/api/v1/obo/link-access",
                     &json!({"operation_id":row.link_operation(),"entry_id":entry,"enabled":true}),
                 )
                 .await?;
@@ -645,7 +645,7 @@ impl Provider {
         // The upload capability alone transfers bytes into the bound reservation.
         let request = self
             .http
-            .put(format!("{}/api/obo/uploads/{id}/content", self.base))
+            .put(format!("{}/api/v1/obo/uploads/{id}/content", self.base))
             .header("x-briefcase-upload-capability", capability)
             .header("content-type", "application/octet-stream")
             .body(bytes);
@@ -905,21 +905,21 @@ mod publication_tests {
         let app = Router::new()
             .route("/api/version", get(move || async move { Json(contract) }))
             .route(
-                "/proofs/user-verification",
+                "/v1/proofs/user-verification",
                 post(|Json(body): Json<Value>| async move {
                     Json(json!({"kind":"user_verification","issuing_app":"starter","receiving_app":"briefcase",
                         "user":{"uuid":body["subject_token"]},"scopes":body["scopes"],"proof_token":"sap_test"}))
                 }),
             )
             .route(
-                "/api/obo/folders/create",
+                "/api/v1/obo/folders/create",
                 post(|Json(body): Json<Value>| async move {
                     let path = |name: &str| body[name].as_str().unwrap().to_owned();
                     Json(json!({"path":format!("{}/{}", path("parent_path"), path("name"))}))
                 }),
             )
             .route(
-                "/api/obo/uploads/status",
+                "/api/v1/obo/uploads/status",
                 post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
                     let known = fake
                         .0
@@ -935,7 +935,7 @@ mod publication_tests {
                 }),
             )
             .route(
-                "/api/obo/uploads/reserve",
+                "/api/v1/obo/uploads/reserve",
                 post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
                     let operation = body["operation_id"].as_str().unwrap().to_owned();
                     fake.0
@@ -948,7 +948,7 @@ mod publication_tests {
                 }),
             )
             .route(
-                "/api/obo/uploads/{id}/content",
+                "/api/v1/obo/uploads/{id}/content",
                 put(|State(fake): State<Fake>, Path(id): Path<Uuid>, bytes: Bytes| async move {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     let operation = {
@@ -964,7 +964,7 @@ mod publication_tests {
                 }),
             )
             .route(
-                "/api/obo/uploads/commit",
+                "/api/v1/obo/uploads/commit",
                 post(|State(fake): State<Fake>, Json(body): Json<Value>| async move {
                     let lost = {
                         let mut drive = fake.0.lock().unwrap();
@@ -980,7 +980,7 @@ mod publication_tests {
                 }),
             )
             .route(
-                "/api/obo/link-access",
+                "/api/v1/obo/link-access",
                 post(|State(fake): State<Fake>| async move {
                     fake.0.lock().unwrap().links += 1;
                     Json(json!({"enabled":true,"effective":true}))

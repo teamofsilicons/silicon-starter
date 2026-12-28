@@ -268,7 +268,7 @@ fn publish_checks_a_new_and_a_saved_publication() {
     place.private(
         &place.project().join(".git/starter-publication.json"),
         &json!({
-            "api": place.api, "context": binding.auth_context, "path": "/api/starters/s.test/publish",
+            "api": place.api, "context": binding.auth_context, "path": "/api/v1/starters/s.test/publish",
             "key": "a-key", "body": {"selector": "latest", "version": "1.1", "commit": head, "notes": ""},
         }),
     );

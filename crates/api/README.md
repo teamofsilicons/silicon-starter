@@ -28,14 +28,14 @@ There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`
 | --- | --- |
 | `GET /healthz` | Says the server is running, and its version |
 | `GET /readyz` | Says whether it can work: its database answers and it is not stopping |
-| `GET /api/search?q=` | Searches all four kinds |
-| `GET`, `POST /api/starters` | Lists or creates starters |
-| `GET /api/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
-| `GET /api/starters/{id}/archive` | Downloads it as a Git bundle. `/download` does the same |
-| `POST /api/starters/{id}/push`, `/publish` | Uploads new commits, or releases a version. Owner only |
-| `POST /api/starters/{id}/star`, `/fork`, `/discussions` | Stars, copies or comments. Needs a sign-in |
-| `GET`, `POST /api/blocks` | Lists or publishes genes, ISIs and functions |
-| `GET /api/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
+| `GET /api/v1/search?q=` | Searches all four kinds |
+| `GET`, `POST /api/v1/starters` | Lists or creates starters |
+| `GET /api/v1/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
+| `GET /api/v1/starters/{id}/archive` | Downloads it as a Git bundle. `/download` does the same |
+| `POST /api/v1/starters/{id}/push`, `/publish` | Uploads new commits, or releases a version. Owner only |
+| `POST /api/v1/starters/{id}/star`, `/fork`, `/discussions` | Stars, copies or comments. Needs a sign-in |
+| `GET`, `POST /api/v1/blocks` | Lists or publishes genes, ISIs and functions |
+| `GET /api/v1/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
 | `/auth/...` | Sign-in for the website and the CLI, switching accounts, and sign-out |
 | `POST /auth/upload` | Gives the browser a permission to publish one block straight to this server. It works once, for two minutes |
 | `POST /webhooks/accounts` | Signed messages from Accounts, for example when a handle changes |

@@ -43,7 +43,7 @@ function Registry({ kind, items, query, owner }: Props & { query: string; owner:
 
   const publisher = mine ? session.actor?.id || '' : owner;
   const search = url('', query, publisher);
-  const registry = useResource<Item[]>(`/api/search${search}`, search ? undefined : items);
+  const registry = useResource<Item[]>(`/api/v1/search${search}`, search ? undefined : items);
   // Keep the last results on screen while the next ones load.
   useEffect(() => { if (registry.data) setShown(registry.data); }, [registry.data]);
   // Ranking takes the server a second or two, so items that contain the words come first until it answers.

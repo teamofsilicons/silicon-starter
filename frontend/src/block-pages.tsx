@@ -25,7 +25,7 @@ export function BlockPage({ id, initial }: { id: string; initial: BlockInitial }
   const [version, setVersion] = useState('latest');
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false);
-  const base = `/api/blocks/${encodeURIComponent(id)}`;
+  const base = `/api/v1/blocks/${encodeURIComponent(id)}`;
   const block = useResource<Block>(base, initial.block);
   const versions = useResource<{ version: string; published_at: string }[]>(`${base}/versions`, initial.versions);
   const content = useResource<BlockContent>(!block.error && block.data?.kind === 'gene' && `${base}/content?version=${encodeURIComponent(version)}`, version === 'latest' ? initial.content : undefined);
@@ -88,9 +88,9 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
   const [restoring, setRestoring] = useState(true);
   const active = useRef(false);
   const submitting = useRef(false);
-  const existing = useResource<Block>(props.id ? `/api/blocks/${encodeURIComponent(props.id)}` : false);
+  const existing = useResource<Block>(props.id ? `/api/v1/blocks/${encodeURIComponent(props.id)}` : false);
   const existingContent = useResource<BlockContent>(props.id && !existing.error && existing.data?.kind === 'gene'
-    ? `/api/blocks/${encodeURIComponent(props.id)}/content` : false);
+    ? `/api/v1/blocks/${encodeURIComponent(props.id)}/content` : false);
 
   useEffect(() => {
     active.current = true;
@@ -148,7 +148,7 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
         setPending(draft);
       }
       if (!active.current) return;
-      const item = await upload<Block>(backend, '/api/blocks', { headers: { 'Idempotency-Key': draft.key }, body: JSON.stringify(draft.body) });
+      const item = await upload<Block>(backend, '/api/v1/blocks', { headers: { 'Idempotency-Key': draft.key }, body: JSON.stringify(draft.body) });
       await blockDraftStore(props.draftKey, 'remove');
       if (active.current) router.push(blockUrl(item.id));
     } catch (error) { if (active.current) setError(message(error)); }
@@ -215,7 +215,7 @@ function CreateStarter() {
     if (!session.authenticated || !account) { login(); return; }
     submitting.current = true; setSaving(true); setError('');
     try {
-      const item = await api<Starter>('/api/starters', { method: 'POST', body: JSON.stringify({ id: `${typeOf('starter').prefix}${id.trim()}`, name: name.trim(), description: description.trim(), yaml, visibility, tags: [] }) });
+      const item = await api<Starter>('/api/v1/starters', { method: 'POST', body: JSON.stringify({ id: `${typeOf('starter').prefix}${id.trim()}`, name: name.trim(), description: description.trim(), yaml, visibility, tags: [] }) });
       router.push(repoUrl(item.id));
     } catch (error) { setError(message(error)); }
     finally { submitting.current = false; setSaving(false); }

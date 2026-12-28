@@ -80,42 +80,42 @@ class Neighbour(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.body() or b"{}")
-        if self.path == "/oauth/token":
+        if self.path == "/v1/oauth/token":
             # The name of the account is part of the made-up token: slt_alice_anything
             token = body.get("slt") or body.get("code") or body.get("device_code") or body.get("refresh_token") or ""
             if "refused" in token:
                 return self.answer({"error": "invalid_grant", "error_description": "Not a valid token"}, 400)
             return self.answer(pair(token.split("_")[1]))
-        if self.path == "/device/authorize":
+        if self.path == "/v1/device/authorize":
             return self.answer({"device_code": "sad_dave_1", "user_code": "ABCD-EFGH", "interval": 1, "expires_in": 600})
-        if self.path == "/oauth/introspect":
+        if self.path == "/v1/oauth/introspect":
             _, name, expiry = body["token"].split("_")
             who = account(name)
             return self.answer({
                 "active": True, "sub": who["uuid"], "id": who["id"], "kind": who["kind"], "aud": "starter",
                 "client_id": "starter", "token_type": "access_token", "exp": int(expiry),
             })
-        if self.path == "/oauth/revoke":
+        if self.path == "/v1/oauth/revoke":
             return self.answer({})
-        if self.path == "/proofs/user-verification":
+        if self.path == "/v1/proofs/user-verification":
             name = body["subject_token"].split("_")[1]
             return self.answer({
                 "kind": "user_verification", "issuing_app": "starter", "receiving_app": "briefcase",
                 "user": account(name), "scopes": body["scopes"], "proof_token": "sap_test",
             })
-        if self.path == "/api/obo/folders/create":
+        if self.path == "/api/v1/obo/folders/create":
             return self.answer({"path": f"{body['parent_path']}/{body['name']}".strip("/")})
-        if self.path == "/api/obo/link-access":
+        if self.path == "/api/v1/obo/link-access":
             return self.answer({"enabled": True, "effective": True})
         operation = body.get("operation_id")
         with LOCK:
-            if self.path == "/api/obo/uploads/reserve" and operation not in UPLOADS:
+            if self.path == "/api/v1/obo/uploads/reserve" and operation not in UPLOADS:
                 UPLOADS[operation] = {
                     "operation_id": operation, "upload_id": str(uuid.uuid4()), "state": "reserved",
                     "capability": "made-up", "size": body["size"],
                 }
             item = UPLOADS.get(operation)
-            if item and self.path == "/api/obo/uploads/commit":
+            if item and self.path == "/api/v1/obo/uploads/commit":
                 item.update(state="committed", published_entry_id=str(uuid.uuid4()))
         self.answer(item, 200) if item else self.answer({"error": "not_found"}, 404)
 
