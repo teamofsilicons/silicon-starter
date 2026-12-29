@@ -55,14 +55,15 @@ impl TryFrom<BlockRow> for Block {
     }
 }
 
-/// A block with what its current version says, for searching.
+/// A block with what its current version says, if that was asked for.
 pub(crate) struct Listed {
     pub block: Block,
     pub search_text: String,
     pub embedding: Option<Vec<f32>>,
 }
 /// Everything this account may see, or everything public for an empty one.
-pub(crate) async fn list(db: &PgPool, account_uuid: &str) -> Result<Vec<Listed>> {
+/// The texts are long, so they are read only `with_texts`.
+pub(crate) async fn list(db: &PgPool, account_uuid: &str, with_texts: bool) -> Result<Vec<Listed>> {
     #[derive(FromRow)]
     struct Row {
         #[sqlx(flatten)]
@@ -74,10 +75,12 @@ pub(crate) async fn list(db: &PgPool, account_uuid: &str) -> Result<Vec<Listed>>
         "SELECT {BLOCK}, v.search_text, v.embedding
          FROM blocks b LEFT JOIN LATERAL (
              SELECT search_text, embedding FROM block_versions
-             WHERE block_id = b.id AND version = b.version ORDER BY position LIMIT 1) v ON true
+             WHERE $2 AND block_id = b.id AND version = b.version
+             ORDER BY position LIMIT 1) v ON true
          WHERE b.visibility = 'public' OR (b.owner_uuid <> '' AND b.owner_uuid = $1)"
     )))
     .bind(account_uuid)
+    .bind(with_texts)
     .fetch_all(db)
     .await?;
     rows.into_iter()
@@ -131,6 +134,24 @@ pub(crate) async fn file(db: &PgPool, id: &str, version: &str) -> Result<Option<
     .fetch_optional(db)
     .await?;
     Ok(row.and_then(|(sha256, size)| stored(Some(sha256), Some(size))))
+}
+/// For a version that was published while Gemini did not answer.
+pub(crate) async fn keep_embedding(
+    db: &PgPool,
+    id: &str,
+    version: &str,
+    embedding: &[f32],
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE block_versions SET embedding = $3
+         WHERE block_id = $1 AND version = $2 AND embedding IS NULL",
+    )
+    .bind(id)
+    .bind(version)
+    .bind(embedding)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 pub(crate) async fn count_download(db: &PgPool, id: &str) -> Result<()> {
     sqlx::query("UPDATE blocks SET downloads = downloads + 1 WHERE id = $1")

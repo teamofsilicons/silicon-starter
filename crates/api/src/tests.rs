@@ -1,6 +1,6 @@
 //! The routes, mostly on two servers that share only the database and the bucket.
 use crate::{
-    testing::{ALICE, BOB, another_copy, copies, downloads, headers, sql, state},
+    testing::{ALICE, BOB, another_copy, body, copies, downloads, headers, sql, state},
     *,
 };
 use chrono::DateTime;
@@ -96,8 +96,10 @@ async fn what_one_copy_saves_the_other_has_at_once() {
     let public = list(on(&here), headers(BOB), query()).await.unwrap();
     assert_eq!(ids(public), ["s.udd"]);
 
-    let Json(starred) = star(on(&there), headers(BOB), id("s.udd")).await.unwrap();
-    assert_eq!(starred.stars, 1);
+    for (s, who, stars) in [(&there, BOB, 1), (&here, BOB, 1), (&here, ALICE, 2)] {
+        let Json(starred) = star(on(s), headers(who), id("s.udd")).await.unwrap();
+        assert_eq!(starred.stars, stars);
+    }
     let refused = push(on(&there), headers(BOB), id("s.udd"), bundle(b"other")).await;
     assert_eq!(refused.unwrap_err().0, StatusCode::FORBIDDEN);
     let _ = push(on(&here), headers(ALICE), id("s.udd"), bundle(b"\0bundle"))
@@ -107,9 +109,10 @@ async fn what_one_copy_saves_the_other_has_at_once() {
     assert_eq!(status, StatusCode::CREATED);
     assert_eq!((copy.stars, copy.owner.as_str()), (0, "c:bob"));
     for name in ["s.udd", &copy.id] {
-        let Json(got) = archive(on(&here), HeaderMap::new(), id(name), nothing())
+        let answer = archive(on(&here), HeaderMap::new(), id(name), nothing())
             .await
             .unwrap();
+        let got = body(answer).await;
         assert_eq!(got["bundle_base64"], BASE64.encode(b"\0bundle"));
         assert_eq!(got["commit"], "a".repeat(40));
         assert_eq!(downloads(&there, name).await, 1);
@@ -200,7 +203,8 @@ async fn many_requests_at_once_need_few_connections_and_all_count() {
     let Json(starter) = show(on(&here), HeaderMap::new(), id("s.udd"))
         .await
         .unwrap();
-    assert_eq!((starter.stars, starter.downloads), (60, 60));
+    // Sixty downloads, but one account.
+    assert_eq!((starter.stars, starter.downloads), (1, 60));
     let block = block_records::find(&there.db, "g.docker").await.unwrap();
     assert_eq!(block.unwrap().downloads, 60);
     let versions = block_records::versions(&there.db, "g.docker")
@@ -231,6 +235,48 @@ async fn a_download_without_its_file_is_not_counted() {
         .unwrap();
     let failed = archive(on(&s), HeaderMap::new(), id("s.udd"), nothing()).await;
     assert_eq!(failed.unwrap_err(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_unchanged_starter_is_not_sent_again() {
+    let s = state().await;
+    pushed(&s, "s.udd", Visibility::Private, b"bundle").await;
+    let ask = async |account: &str, known: Option<&str>, reference: Option<&str>| {
+        let mut headers = headers(account);
+        if let Some(known) = known {
+            headers.insert("if-none-match", known.parse().unwrap());
+        }
+        let query = reference.map(|r| ("ref".to_owned(), r.to_owned()));
+        archive(
+            on(&s),
+            headers,
+            id("s.udd"),
+            Query(query.into_iter().collect()),
+        )
+        .await
+    };
+    let full = ask(ALICE, None, None).await.unwrap();
+    assert_eq!(full.status(), StatusCode::OK);
+    let tag = full.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(tag, format!("\"{}\"", "a".repeat(40)));
+    assert_eq!(full.headers()["cache-control"], "no-store");
+    // From now on the file is not needed: the bucket is not even asked.
+    sql(&s, "UPDATE starter_bundles SET sha256 = repeat('0', 64)").await;
+    for known in [tag.clone(), format!("\"other\", W/{tag}"), "*".into()] {
+        let same = ask(ALICE, Some(&known), None).await.unwrap();
+        assert_eq!(same.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(same.headers()["etag"], tag.as_str());
+        let bytes = axum::body::to_bytes(same.into_body(), 9).await.unwrap();
+        assert!(bytes.is_empty());
+    }
+    assert_eq!(downloads(&s, "s.udd").await, 1);
+    // The permission comes first, and another version is another answer.
+    let hidden = ask(BOB, Some(&tag), None).await;
+    assert_eq!(hidden.unwrap_err(), StatusCode::NOT_FOUND);
+    let gone = ask(ALICE, Some("*"), Some("9.9")).await;
+    assert_eq!(gone.unwrap_err(), StatusCode::NOT_FOUND);
+    let other = ask(ALICE, Some(&tag), Some(&"b".repeat(40))).await;
+    assert_eq!(other.unwrap_err(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
@@ -412,32 +458,35 @@ async fn a_message_from_accounts_counts_once_and_an_older_one_never_wins() {
     let newest = "2026-12-26T01:02:03.000000009Z";
     // Both copies get the same message at the same time.
     let event = renamed("1", "c:alice-new", newest);
-    let (one, two) = tokio::join!(account_event(&here, &event), account_event(&there, &event));
+    let (one, two) = tokio::join!(
+        events::handle(&here, &event),
+        events::handle(&there, &event)
+    );
     assert_eq!((one, two), (done, done));
     assert_eq!(names().await, ["c:alice-new"; 3]);
     // The same id again changes nothing, whatever it says.
     let repeat = renamed("1", "c:somebody", "2027-01-01T00:00:00Z");
-    assert_eq!(account_event(&there, &repeat).await, done);
+    assert_eq!(events::handle(&there, &repeat).await, done);
     // An older change arrives late, then one a billionth of a second newer.
     let late = renamed("2", "c:alice-old", "2026-12-26T01:02:03.000000008Z");
-    assert_eq!(account_event(&there, &late).await, done);
+    assert_eq!(events::handle(&there, &late).await, done);
     assert_eq!(names().await, ["c:alice-new"; 3]);
     let next = renamed("3", "c:alice-next", "2026-12-26T01:02:03.000000010Z");
-    assert_eq!(account_event(&here, &next).await, done);
+    assert_eq!(events::handle(&here, &next).await, done);
     assert_eq!(names().await, ["c:alice-next"; 3]);
     // A message that cannot be read is not remembered, so a corrected one still counts.
     let mut broken = renamed("4", "c:alice-last", "yesterday");
     assert_eq!(
-        account_event(&here, &broken).await,
+        events::handle(&here, &broken).await,
         Err(StatusCode::BAD_REQUEST)
     );
     broken["occurred_at"] = json!("2026-12-27T00:00:00Z");
-    assert_eq!(account_event(&here, &broken).await, done);
+    assert_eq!(events::handle(&here, &broken).await, done);
     assert_eq!(names().await, ["c:alice-last"; 3]);
     let mut foreign = renamed("5", "c:alice-foreign", "2026-12-28T00:00:00Z");
     foreign["app_id"] = json!("another");
     assert_eq!(
-        account_event(&here, &foreign).await,
+        events::handle(&here, &foreign).await,
         Err(StatusCode::FORBIDDEN)
     );
 }
@@ -446,7 +495,7 @@ async fn a_message_from_accounts_counts_once_and_an_older_one_never_wins() {
 async fn old_message_ids_are_forgotten_only_after_their_time() {
     let s = state().await;
     sql(&s, "INSERT INTO account_events VALUES ('old', now() - interval '91 days'), ('young', now() - interval '89 days')").await;
-    account_event(&s, &renamed("new", "c:alice", "2026-12-26T00:00:00Z"))
+    events::handle(&s, &renamed("new", "c:alice", "2026-12-26T00:00:00Z"))
         .await
         .unwrap();
     let left: Vec<String> =
@@ -557,4 +606,207 @@ async fn a_request_that_hangs_does_not_keep_the_server() {
     .await
     .unwrap();
     assert!(!hanging.is_finished());
+}
+
+#[tokio::test]
+async fn long_answers_are_compressed_for_those_who_can_read_them() {
+    let s = state().await;
+    pushed(&s, "s.udd", Visibility::Public, b"bundle").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(s.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let get = async |path: &str, accepts: &str| {
+        let request = s.http.get(format!("{address}{path}"));
+        request
+            .header("accept-encoding", accepts)
+            .send()
+            .await
+            .unwrap()
+    };
+    for (path, accepts, packed) in [
+        ("/v1/starters", "gzip, br", true),
+        ("/v1/starters", "identity", false),
+        ("/v1/starters/s.udd/archive", "gzip", true),
+        ("/v1/auth/session", "gzip", false),
+    ] {
+        let answer = get(path, accepts).await;
+        assert_eq!(answer.status(), 200, "{path}");
+        let encoding = answer.headers().get("content-encoding");
+        assert_eq!(encoding.is_some_and(|e| e == "gzip"), packed, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn legacy_starter_routes_keep_content_history_and_privacy() {
+    let state = state().await;
+    let now = Utc::now();
+    let old = "alice.udd";
+    let starter = Starter {
+        id: "s.udd".into(),
+        name: "s.udd".into(),
+        description: "fixture".into(),
+        owner: "c:alice".into(),
+        owner_uuid: Uuid::new_v4().to_string(),
+        visibility: Visibility::Public,
+        version: "1.0".into(),
+        downloads: 7,
+        stars: 3,
+        updated_at: now,
+        tags: vec![],
+        yaml: silicon_starter_core::SEED_YAML.into(),
+    };
+    let commit = "a".repeat(40);
+    crate::testing::keep(&state, json!({
+        "starters":{"s.udd":starter},
+        "starter_aliases":{old:"s.udd"},
+        "versions":{"s.udd":[{"version":"1.0","commit":commit,"notes":"release","published_at":now}]},
+        "bundles":{"s.udd":BASE64.encode(b"original bundle")},
+        "bundle_commits":{"s.udd":commit},
+        "discussions":{"s.udd":[{"id":"discussion","starter_id":"s.udd","parent_id":null,"author":"c:alice","body":"hello","created_at":now}]}
+    })).await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::from([("ref".into(), "missing-release".into())]))
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(downloads(&state, "s.udd").await, 7);
+    }
+    // Only the commit is left, as in some old records.
+    let bundle = catalog::bundle(&state.db, "s.udd").await.unwrap();
+    sql(
+        &state,
+        "UPDATE starter_bundles SET sha256 = NULL, size = NULL",
+    )
+    .await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(downloads(&state, "s.udd").await, 7);
+    }
+    let file = bundle.file.unwrap();
+    sqlx::query("UPDATE starter_bundles SET sha256 = $1, size = $2")
+        .bind(file.sha256)
+        .bind(file.size)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    for id in [old, "s.udd"] {
+        let Json(starter) = show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(starter.id, "s.udd");
+        assert_eq!(starter.stars, 3);
+        let Json(history) = versions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(history[0].notes, "release");
+        let Json(threads) = discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(threads[0].starter_id, "s.udd");
+        let answer = archive(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(id.into()),
+            Query(HashMap::new()),
+        )
+        .await
+        .unwrap();
+        let download = body(answer).await;
+        assert_eq!(download["id"], "s.udd");
+        assert_eq!(download["bundle_base64"], BASE64.encode(b"original bundle"));
+    }
+    assert_eq!(downloads(&state, "s.udd").await, 9);
+    sql(&state, "UPDATE starters SET visibility = 'private'").await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        let Json(threads) = discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert!(threads.is_empty());
+    }
+    assert_eq!(downloads(&state, "s.udd").await, 9);
+}
+
+#[tokio::test]
+async fn legacy_block_routes_share_payload_downloads_and_privacy() {
+    let state = state().await;
+    let now = Utc::now();
+    let text = "# Original gene";
+    let version = silicon_starter_core::blocks::content_hash(text.as_bytes());
+    crate::testing::keep(&state, json!({"blocks":{"g.docker":{
+        "block":{"id":"g.docker","kind":"gene","name":"Docker","description":"fixture","owner":"c:alice","owner_uuid":Uuid::new_v4(),"visibility":"public","version":version,"downloads":4,"updated_at":now},
+        "versions":[{"version":version,"published_at":now,"content_base64":BASE64.encode(text),"search_text":text,"embedding":null,"briefcase_entry":null}]
+    }}})).await;
+    for id in ["gene:docker", "g.docker"] {
+        let Json(block) = blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(block.id, "g.docker");
+        let Json(download) = blocks::download(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(format!("{id}@{version}")),
+            Query(HashMap::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(download["id"], "g.docker");
+        assert_eq!(download["text"], text);
+    }
+    let block = block_records::find(&state.db, "g.docker").await.unwrap();
+    assert_eq!(block.unwrap().downloads, 6);
+    sql(&state, "UPDATE blocks SET visibility = 'private'").await;
+    for id in ["gene:docker", "g.docker"] {
+        assert_eq!(
+            blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            blocks::download(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }

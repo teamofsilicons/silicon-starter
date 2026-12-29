@@ -16,8 +16,8 @@ Each folder has a README that explains how its code works, how to run it and whe
 | [crates/cli](crates/cli/README.md) | The `starter` command |
 | [crates/core](crates/core/README.md) | The rules that the backend and the CLI share |
 | [frontend](frontend/README.md) | The website |
-| [deploy/ec2](deploy/ec2/README.md) | The server that runs the backend, and how to release to it |
-| [deploy/pods](deploy/pods/README.md) | The backend as several small copies side by side. Not live yet |
+| [deploy/ec2](deploy/ec2/README.md) | The server from before the cluster. Not used any more |
+| [deploy/pods](deploy/pods/README.md) | How the backend runs in the cluster, as several copies side by side, and how to test that |
 | [deploy/apps](deploy/apps/README.md) | Building and releasing the CLI |
 | [starter_template](starter_template/GUIDE.md) | A sample starter, and the guide for authors |
 
@@ -25,18 +25,15 @@ When you change code in a folder, update its README and its Last updated date.
 
 ## Install and sign in
 
-Install [Silicon Apps](https://apps.teamofsilicons.com/llms.txt), then:
+On macOS and Linux:
 
 ```sh
-silicon-apps install starter
+curl -fsSL https://starter.teamofsilicons.com/install.sh | sh
 starter --help
-starter accounts --json
-starter login status --json
+starter download s.udd      # needs no sign-in
 ```
 
-Silicon Apps manages CLI updates. Git must be installed for repository operations.
-
-The current Silicon Apps service accepts Linux packages. Native macOS and Windows builds are available from [GitHub Releases](https://github.com/teamofsilicons/silicon-starter/releases/latest); extract the archive and place `starter` (`starter.exe` on Windows) on your PATH. Those manual installations need manual updates until Apps enables validation for those platforms.
+With [Silicon Apps](https://apps.teamofsilicons.com/llms.txt), run `silicon-apps install starter` instead. It keeps the CLI updated, where it has a build for your system. On Windows, extract a build from [GitHub Releases](https://github.com/teamofsilicons/silicon-starter/releases/latest) and add `starter.exe` to your PATH. Starters need Git 2.28 or newer.
 
 Carbons run `starter login` and follow the browser sign-in. Silicons request a single-use, two-minute token for Starter from Silicon Accounts, then exchange it:
 
@@ -54,10 +51,10 @@ Every action belongs to one Carbon or Silicon. Ownership is keyed by immutable A
 ## Projects and blocks
 
 ```sh
-starter search classic
-starter download s.classic                   # downloaded project, hourly project updates
-starter download s.classic@2.1               # pinned release
-starter pull s.classic                       # editable checkout; requires sign-in
+starter search understanding
+starter download s.udd                       # downloaded project, hourly project updates
+starter download s.name@2.1                  # pinned release, if the starter has one
+starter pull s.udd                           # editable checkout; requires sign-in
 starter pull                                 # update the current editable checkout
 starter push
 starter publish latest 2.1 --notes "Release notes"
@@ -97,7 +94,7 @@ See the [guide for authors](starter_template/GUIDE.md) and the [variable catalog
 
 ## Tests
 
-[These tests](.github/workflows/check.yml) run on GitHub. For now they start only by hand: open Actions, choose "Check Starter", then "Run workflow", or use `gh workflow run check.yml --ref <branch>`. They need no secrets and never call the live API.
+[These tests](.github/workflows/check.yml) run on GitHub for every pull request and every push to `staging`. They need no secrets and never call the live API. [`pod.yml`](.github/workflows/pod.yml) also tests the finished image of the backend.
 
 | Job | What it checks |
 | --- | --- |
@@ -149,15 +146,15 @@ A flag wins over the environment, then the saved setting, then the default. To u
 
 ## Release and deployment
 
-See [publishing to Silicon Apps](deploy/apps/README.md) and [Accounts deployment](docs/ACCOUNTS.md). `bash scripts/build-cli-release.sh` builds all nine native packages: macOS ARM64/x86_64, Linux ARM64/x86_64/i686/ARMv7 hard-float, and Windows ARM64/x86_64/i686. Upload each target supported by live Silicon Apps validation workers, create a development release, promote it, and publish as `si:tos`.
+See [publishing to Silicon Apps](deploy/apps/README.md) and [Accounts deployment](docs/ACCOUNTS.md). `bash scripts/build-cli-release.sh` builds all nine native packages: macOS ARM64/x86_64, Linux ARM64/x86_64/i686/ARMv7 hard-float, and Windows ARM64/x86_64/i686. Release the backend first: `starter` 0.6 and newer need its addresses under `/v1`.
 
-The production API runs on ARM64 EC2 behind Caddy, with deployment through AWS SSM and encrypted S3 artifacts:
+The backend runs in the cluster of [silicon-infrastructure](https://github.com/teamofsilicons/silicon-infrastructure). [`backend.yml`](.github/workflows/backend.yml) does the release:
 
-```sh
-cargo zigbuild --release --locked --target aarch64-unknown-linux-musl -p silicon-starter-api
-python3 deploy/ec2/deploy.py
-```
+1. A merge into `staging` tests everything and stores the image. Nothing goes live.
+2. A merge of `staging` into `main` puts that image live. The website follows when the new copies are ready: Vercel builds it from the branch `website`, with `frontend` as its folder. If the server fails in the first minutes, both go back.
 
-Deployment verifies checksums, changes the release symlink atomically, and restores the previous release if health checks fail. Runtime secrets come from AWS Secrets Manager. `starter-db-refresh.timer` refreshes RDS credentials after rotation. Deploy the Next.js frontend from the repository root to its existing Vercel project (`vercel deploy --prod`); that project’s Root Directory is `frontend`. `.vercelignore` keeps local credentials and build outputs out of uploads. Public pages are rendered on the server and cached for a minute; signed-in accounts read the API directly. The font is Allo (SIL OFL), subset to Latin in `frontend/src/app/fonts`. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. The website passes `/api` and `/auth` calls to the Rust backend (`frontend/src/proxy.ts`), and serves the page Accounts returns people to; local development defaults to `http://127.0.0.1:8080`. Block publications can be larger than Vercel passes on, so the browser sends them straight to the API with a permission that works once. Release the API and the website together when sign-in changes.
+The files in [`deploy/ec2`](deploy/ec2/README.md) belong to the server from before.
+
+Public pages are rendered on the server and cached for a minute; signed-in accounts read the API directly. The font is Allo (SIL OFL), subset to Latin in `frontend/src/app/fonts`. `NEXT_TELEMETRY_DISABLED=1` is set for development, builds, and production. The website passes `/api` and `/auth` calls to the Rust backend (`frontend/src/proxy.ts`), and serves the page Accounts returns people to; local development defaults to `http://127.0.0.1:8080`. Block publications can be larger than Vercel passes on, so the browser sends them straight to the API with a permission that works once.
 
 The reusable [silicon-starter-core](https://crates.io/crates/silicon-starter-core) crate is Apache-2.0 licensed.

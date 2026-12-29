@@ -1,6 +1,6 @@
 # Starter website
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -36,7 +36,7 @@ npm run build
 
 `npm test` needs Node 22.6 or newer.
 
-The tests on GitHub run the last three, with an API address that does not answer. The build has to pass then too, so that it never depends on the live API. For now, these tests start [only by hand](../README.md#tests).
+The tests on GitHub run the last three, with an API address that does not answer. The build has to pass then too, so that it never depends on the live API. See [all tests](../README.md#tests).
 
 ## Settings and addresses
 
@@ -50,11 +50,11 @@ Every address is in `src/endpoints.ts`. The server reads them while it runs, so 
 
 ## Going live
 
-A merge to `main` puts the website live through Vercel. The Vercel project uses this folder as its root. The API is released separately, but together with the website when sign-in or publishing changes: see [deploy/ec2](../deploy/ec2/README.md).
+A merge of `staging` into `main` releases the API and then the website: [how](../README.md#release-and-deployment). The Vercel project uses this folder as its root.
 
 ## Where data is kept
 
-The website has no database. Two things stay in the browser: the sign-in cookies, and unfinished publications (in IndexedDB, `src/block-draft.ts`), so a failed one can be sent again unchanged.
+The website has no database. Three things stay in the browser: the sign-in cookies, unfinished publications (in IndexedDB, `src/block-draft.ts`), so a failed one can be sent again unchanged, and what somebody is typing (in this tab only, `src/typed.ts`). It is still there after a sign-in that ended, and only for the same account.
 
 ## Things that surprise people
 

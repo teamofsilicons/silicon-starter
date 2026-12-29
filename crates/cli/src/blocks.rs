@@ -72,7 +72,7 @@ pub async fn publish(
         let receipt = pending.ok_or("no block publication is waiting to retry")?;
         let response = snapshot
             .request(
-                "/api/v1/blocks",
+                "/v1/blocks",
                 Method::POST,
                 Some(receipt["body"].clone()),
                 receipt["key"].as_str(),
@@ -122,7 +122,7 @@ pub async fn publish(
     super::session::private_write(&receipt_path, &receipt)?;
     let response = snapshot
         .request(
-            "/api/v1/blocks",
+            "/v1/blocks",
             Method::POST,
             Some(receipt["body"].clone()),
             receipt["key"].as_str(),
@@ -137,13 +137,7 @@ pub async fn publish(
 
 pub async fn history(api: &str, id: &str) -> Result<()> {
     blocks::parse_id(id)?;
-    super::request(
-        api,
-        &format!("/api/v1/blocks/{id}/versions"),
-        Method::GET,
-        None,
-    )
-    .await
+    super::print_list(api, &format!("/v1/blocks/{id}/versions")).await
 }
 
 pub async fn download(api: &str, spec: &str, destination: Option<&Path>) -> Result<()> {
@@ -166,7 +160,7 @@ pub async fn download(api: &str, spec: &str, destination: Option<&Path>) -> Resu
     }
     let response = super::request_value(
         api,
-        &format!("/api/v1/blocks/{id}/download?version={version}"),
+        &format!("/v1/blocks/{id}/download?version={version}"),
         Method::GET,
         None,
     )

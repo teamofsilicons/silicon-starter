@@ -160,6 +160,71 @@ pub(crate) async fn starters(db: &PgPool, account_uuid: &str) -> Result<Vec<Star
     .map(TryInto::try_into)
     .collect()
 }
+/// What the search compares.
+pub(crate) fn search_text(starter: &Starter) -> String {
+    format!(
+        "{} {} {} {} {}",
+        starter.id,
+        starter.name,
+        starter.description,
+        starter.tags.join(" "),
+        starter.yaml
+    )
+}
+pub(crate) struct Searched {
+    pub starter: Starter,
+    pub text: String,
+    /// Only one that was made from this very text.
+    pub embedding: Option<Vec<f32>>,
+}
+/// The same starters as `starters`, with their saved embeddings.
+pub(crate) async fn searched(db: &PgPool, account_uuid: &str) -> Result<Vec<Searched>> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        starter: StarterRow,
+        embedding: Option<Vec<f32>>,
+        embedding_of: Option<String>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {STARTER}, embedding, embedding_of FROM starters
+         WHERE visibility = 'public' OR (owner_uuid <> '' AND owner_uuid = $1)
+         ORDER BY id COLLATE \"C\""
+    )))
+    .bind(account_uuid)
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            let starter: Starter = row.starter.try_into()?;
+            let text = search_text(&starter);
+            let current = row.embedding_of == Some(text_hash(&text));
+            Ok(Searched {
+                starter,
+                embedding: row.embedding.filter(|_| current),
+                text,
+            })
+        })
+        .collect()
+}
+fn text_hash(text: &str) -> String {
+    Stored::of(text.as_bytes()).sha256
+}
+/// With the text it was made from: if the starter has changed by now, it does not count.
+pub(crate) async fn keep_embedding(
+    db: &PgPool,
+    id: &str,
+    text: &str,
+    embedding: &[f32],
+) -> Result<()> {
+    sqlx::query("UPDATE starters SET embedding = $2, embedding_of = $3 WHERE id = $1")
+        .bind(id)
+        .bind(embedding)
+        .bind(text_hash(text))
+        .execute(db)
+        .await?;
+    Ok(())
+}
 /// By its id or by an older name.
 pub(crate) async fn starter(db: &PgPool, id: &str) -> Result<Option<Starter>> {
     if id.contains('\0') {
@@ -209,11 +274,17 @@ async fn insert(db: &mut PgConnection, starter: &Starter) -> Result<bool> {
 pub(crate) async fn create(db: &PgPool, starter: &Starter) -> Result<bool> {
     insert(&mut *db.acquire().await?, starter).await
 }
-pub(crate) async fn star(db: &PgPool, id: &str) -> Result<Option<Starter>> {
+/// An account counts once, however often it says so.
+pub(crate) async fn star(db: &PgPool, id: &str, account_uuid: &str) -> Result<Option<Starter>> {
     sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
-        "UPDATE starters SET stars = stars + 1 WHERE id = $1 RETURNING {STARTER}"
+        "WITH new AS (
+             INSERT INTO starter_stars (starter_id, account_uuid) VALUES ($1,$2)
+             ON CONFLICT DO NOTHING RETURNING 1)
+         UPDATE starters SET stars = stars + (SELECT count(*) FROM new)
+         WHERE id = $1 RETURNING {STARTER}"
     )))
     .bind(id)
+    .bind(account_uuid)
     .fetch_optional(db)
     .await?
     .map(TryInto::try_into)
@@ -498,6 +569,16 @@ pub(crate) async fn remember_event(db: &mut PgConnection, event_id: &str) -> Res
     .execute(db)
     .await?;
     Ok(true)
+}
+/// Every account whose public id is shown somewhere.
+pub(crate) async fn owners(db: &PgPool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT owner_uuid FROM starters WHERE owner_uuid <> ''
+         UNION SELECT owner_uuid FROM blocks WHERE owner_uuid <> ''
+         UNION SELECT author_uuid FROM discussions WHERE author_uuid <> ''",
+    )
+    .fetch_all(db)
+    .await?)
 }
 /// Shows the account's new public id on all it owns, unless a newer change was already applied.
 pub(crate) async fn rename_account(

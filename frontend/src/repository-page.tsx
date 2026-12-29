@@ -10,6 +10,7 @@ import { PixelMark } from './pixel-mark';
 import { Readme } from './readme';
 import { useSession } from './session';
 import { Ago, downloadFile, ErrorMessage, Loading, useResource, type Discussion, type Repository, type RepoFile, type Starter, type Version } from './shared';
+import { useTyped } from './typed';
 import { Badge, Button, Icon, PageBar, Textarea, type IconName } from './ui';
 
 export type RepositoryInitial = { starter?: Starter; repository?: Repository; versions?: Version[] };
@@ -54,7 +55,7 @@ export function RepositoryShell({ id, initial, children }: { id: string; initial
         <p className="meta">{item.visibility === 'private' && <Badge>Private</Badge>}<Link href={ownerUrl(item.owner)}><code>{item.owner}</code></Link><span>{item.downloads.toLocaleString('en-US')} downloads</span>{releases[0] && <Link href={repoUrl(item.id, 'releases')}>v{releases[0].version}</Link>}<span>Updated <Ago date={item.updated_at} /></span></p>
         {item.tags.length > 0 && <div className="tags">{item.tags.map(tag => <Link className="chip" key={tag} href={`/explore?q=${encodeURIComponent(tag)}`}>{tag}</Link>)}</div>}
       </div></section>
-      <Command>{`starter pull ${item.id}`}</Command>
+      <Command>{`starter download ${item.id}`}</Command>
       {error && <ErrorMessage error={error} />}
       <nav className="tabs" aria-label="Starter sections">{tabs.map(([name, label, icon]) => <Link key={name} href={repoUrl(item.id, name)} aria-current={tab === name ? 'page' : undefined}><Icon name={icon} size={16} />{label}{name === 'releases' && releases.length > 0 && <span>{releases.length}</span>}</Link>)}</nav>
       {children}
@@ -150,22 +151,22 @@ function CommentThread({ item, all, ancestors = [] }: { item: Discussion; all: D
 function Discussions({ base }: { base: string }) {
   const { session, login } = useSession();
   const discussions = useResource<Discussion[]>(`${base}/discussions`);
-  const [comment, setComment] = useState('');
+  const comment = useTyped(`comment:${base}`);
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
   const threads = discussions.data?.filter(comment => !comment.parent_id) || [];
   const post = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!comment.trim() || posting) return;
+    if (!comment.value.trim() || posting) return;
     setPosting(true); setError('');
-    try { await api(`${base}/discussions`, { method: 'POST', body: JSON.stringify({ body: comment.trim() }) }); setComment(''); await discussions.refetch(); }
+    try { await api(`${base}/discussions`, { method: 'POST', body: JSON.stringify({ body: comment.value.trim() }) }); comment.fill(''); comment.forget(); await discussions.refetch(); }
     catch (error) { setError(message(error)); }
     finally { setPosting(false); }
   };
   return <>
     {discussions.error ? <ErrorMessage error={discussions.error} retry={discussions.refetch} /> : !discussions.data ? <Loading>Loading discussions…</Loading> : threads.length ? <section className="box comments">{threads.map(comment => <CommentThread key={comment.id} item={comment} all={discussions.data!} />)}</section> : <div className="empty"><h2>Start a conversation</h2><p>Ask the author something, or tell them what you made.</p></div>}
     {error && <ErrorMessage error={error} />}
-    {session.authenticated ? <form className="form" onSubmit={post}><Textarea label="Add a comment" required rows={4} value={comment} onChange={event => setComment(event.currentTarget.value)} placeholder="Leave a note for the author…" /><div className="form-actions"><Button type="submit" variant="primary" disabled={posting || !comment.trim()}>{posting ? 'Posting…' : 'Post comment'}</Button></div></form> : <div><Button onClick={login}>Log in to join the discussion</Button></div>}
+    {session.authenticated ? <form className="form" onSubmit={post}><Textarea label="Add a comment" required rows={4} value={comment.value} onChange={event => comment.type(event.currentTarget.value)} placeholder="Leave a note for the author…" /><div className="form-actions"><Button type="submit" variant="primary" disabled={posting || !comment.value.trim()}>{posting ? 'Posting…' : 'Post comment'}</Button></div></form> : <div><Button onClick={login}>Log in to join the discussion</Button></div>}
   </>;
 }
 

@@ -1,10 +1,12 @@
 # Starter API server
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
-Everything that runs the [Starter API](../../crates/api/README.md) in production: one ARM64 server on AWS. The [website](../../frontend/README.md) is not here; it runs on Vercel.
+The server that ran the [Starter API](../../crates/api/README.md) until 26 December 2026: one ARM64 server on AWS. Since then it runs [in the cluster](../pods/README.md). These files stay until somebody has confirmed that the server is off. Do not release with them.
+
+The text below describes how it was.
 
 ## How it works
 

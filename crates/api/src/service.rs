@@ -1,5 +1,7 @@
 //! How one copy of the server starts, tells how it is, and stops without losing a request.
-use crate::{AppState, app_id, auth, db, endpoints, objects::Objects, router, seal::Sealer};
+use crate::{
+    AppState, app_id, auth, db, endpoints, events, objects::Objects, router, seal::Sealer,
+};
 use axum::{
     Json,
     extract::{MatchedPath, Request, State},
@@ -40,9 +42,6 @@ pub async fn run(bind: &str) -> Result<(), String> {
     endpoints::accounts_backend()?;
     endpoints::briefcase_backend()?;
     auth::validate_app_id(&app_id())?;
-    if let Ok(id) = std::env::var("BRIEFCASE_APP_ID") {
-        auth::validate_app_id(&id)?;
-    }
     let sealer = Sealer::from_env()?;
     let objects = Objects::from_env().await?;
     let listener = TcpListener::bind(bind)
@@ -53,9 +52,10 @@ pub async fn run(bind: &str) -> Result<(), String> {
     let state = AppState::new(db, objects, sealer);
     state.auth.load().await?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "started");
+    tokio::spawn(events::receive(state.clone()));
     serve(listener, state, stop_signal()?, NOTICE, LAST_MOMENT).await
 }
-/// Checks the tables, which only `migrate` makes, and tells `move-data` that its time is over.
+/// Checks the tables, which only `migrate` makes.
 async fn start_serving(db: &sqlx::PgPool) -> Result<(), String> {
     let silent = |_| "The database does not answer".to_owned();
     let known: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
@@ -76,10 +76,6 @@ async fn start_serving(db: &sqlx::PgPool) -> Result<(), String> {
     {
         return Err("The database has no tables for this version; run `migrate` first".into());
     }
-    sqlx::query("UPDATE data_move SET served_since = now() WHERE served_since IS NULL")
-        .execute(db)
-        .await
-        .map_err(silent)?;
     Ok(())
 }
 
@@ -177,4 +173,35 @@ pub(crate) async fn log_failures(request: Request, next: Next) -> Response {
         tracing::info!(%method, route, status, milliseconds, "request refused");
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn it_starts_only_with_its_tables() {
+        let db = db::test_pool().await;
+        let last = "SELECT max(version) FROM _sqlx_migrations";
+        let last: i64 = sqlx::query_scalar(last).fetch_one(&db).await.unwrap();
+        let rename = async |from: i64, to: i64| {
+            sqlx::query("UPDATE _sqlx_migrations SET version = $2 WHERE version = $1")
+                .bind(from)
+                .bind(to)
+                .execute(&db)
+                .await
+                .unwrap();
+        };
+        // The newest step is missing. A later one, of a newer version, does not make up for it.
+        rename(last, last + 1).await;
+        assert!(start_serving(&db).await.unwrap_err().contains("migrate"));
+        rename(last + 1, last).await;
+        start_serving(&db).await.unwrap();
+
+        sqlx::query("DROP TABLE _sqlx_migrations")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert!(start_serving(&db).await.unwrap_err().contains("migrate"));
+    }
 }

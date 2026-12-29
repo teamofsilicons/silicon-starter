@@ -7,8 +7,8 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncReadExt,
-    process::{Child, Command},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, ChildStdin, ChildStdout, Command},
     sync::{Semaphore, SemaphorePermit, oneshot},
     task::JoinError,
 };
@@ -129,15 +129,16 @@ impl Drop for TempDir {
     }
 }
 
-/// Runs git in `running`, where the caller ends it if this is left early.
+const INVALID: &str = "repository bundle or commit is invalid";
+
+/// Starts git in `running`, where the caller ends it if the work is left early.
 /// The settings and the limit keep git small, also with very large files; macOS ignores the limit.
-async fn git(
-    running: &mut Option<Child>,
+fn start<'a>(
+    running: &'a mut Option<Child>,
     repo: &Path,
     args: &[&str],
     input: Stdio,
-    limit: usize,
-) -> Result<Vec<u8>, &'static str> {
+) -> Result<&'a mut Child, &'static str> {
     let child = Command::new("sh")
         .args([
             "-c",
@@ -160,7 +161,17 @@ async fn git(
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "git is unavailable")?;
-    let child = running.insert(child);
+    Ok(running.insert(child))
+}
+/// Runs git to its end.
+async fn git(
+    running: &mut Option<Child>,
+    repo: &Path,
+    args: &[&str],
+    input: Stdio,
+    limit: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let child = start(running, repo, args, input)?;
     let mut output = Vec::new();
     let read = child
         .stdout
@@ -181,9 +192,51 @@ async fn git(
         return Err("git is unavailable");
     }
     if !ended.success() {
-        return Err("repository bundle or commit is invalid");
+        return Err(INVALID);
     }
     Ok(output)
+}
+
+/// One git process that hands out the contents of a repository, one after the other.
+struct Contents {
+    ask: ChildStdin,
+    answers: BufReader<ChildStdout>,
+}
+impl Contents {
+    fn of(running: &mut Option<Child>, repo: &Path) -> Result<Self, &'static str> {
+        let child = start(running, repo, &["cat-file", "--batch"], Stdio::piped())?;
+        Ok(Self {
+            ask: child.stdin.take().expect("it is piped"),
+            answers: BufReader::new(child.stdout.take().expect("it is piped")),
+        })
+    }
+    async fn blob(&mut self, id: &str, size: usize) -> Result<Vec<u8>, &'static str> {
+        let question = format!("{id}\n");
+        self.ask
+            .write_all(question.as_bytes())
+            .await
+            .map_err(|_| INVALID)?;
+        let mut head = Vec::new();
+        (&mut self.answers)
+            .take(200)
+            .read_until(b'\n', &mut head)
+            .await
+            .map_err(|_| INVALID)?;
+        if !head.starts_with(format!("{id} blob ").as_bytes()) {
+            return Err(INVALID);
+        }
+        if head != format!("{id} blob {size}\n").as_bytes() {
+            return Err("git blob size does not match the tree");
+        }
+        // A line break follows the content.
+        let mut bytes = vec![0; size + 1];
+        self.answers
+            .read_exact(&mut bytes)
+            .await
+            .map_err(|_| INVALID)?;
+        bytes.pop();
+        Ok(bytes)
+    }
 }
 
 /// Where the pack begins in a bundle that needs nothing else. Git's own `bundle unbundle` starts a
@@ -250,7 +303,7 @@ async fn read(
     if !matches!(commit.len(), 40 | 64) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("repository has no valid full commit id");
     }
-    let start = pack_start(&bundle).ok_or("repository bundle or commit is invalid")?;
+    let start = pack_start(&bundle).ok_or(INVALID)?;
     let repo = temp.join("repo.git");
     let pack_path = temp.join("repository.pack");
     tokio::fs::write(&pack_path, &bundle[start..])
@@ -273,6 +326,7 @@ async fn read(
     }
     let list = ["ls-tree", "-rlz", &commit];
     let tree = git(running, &repo, &list, Stdio::null(), MAX_TREE_BYTES).await?;
+    let mut contents = Contents::of(running, &repo)?;
     let mut files = Vec::new();
     let mut content_bytes = 0;
     let mut truncated = false;
@@ -317,17 +371,7 @@ async fn read(
             } else if content_bytes + size as usize > MAX_CONTENT_BYTES {
                 reason = Some("response_limit");
             } else {
-                let bytes = git(
-                    running,
-                    &repo,
-                    &["cat-file", "blob", fields[2]],
-                    Stdio::null(),
-                    MAX_FILE_BYTES,
-                )
-                .await?;
-                if bytes.len() as u64 != size {
-                    return Err("git blob size does not match the tree");
-                }
+                let bytes = contents.blob(fields[2], size as usize).await?;
                 if bytes.contains(&0) {
                     reason = Some("binary");
                 } else if let Ok(text) = String::from_utf8(bytes) {
@@ -450,6 +494,61 @@ mod tests {
             (files[1].size, files[1].reason, files[1].content.is_none()),
             (size, Some("large"), true)
         );
+    }
+
+    #[tokio::test]
+    async fn many_files_come_from_one_process_in_their_order() {
+        let names: Vec<_> = (0..510).map(|n| format!("f{n:03}.txt")).collect();
+        let texts: Vec<_> = names.iter().map(|name| format!("{name}\n\n")).collect();
+        let files: Vec<_> = names
+            .iter()
+            .zip(&texts)
+            .map(|(name, text)| (name.as_str(), text.as_bytes()))
+            .collect();
+        let (bundle, commit) = bundle_of(&files, 0, "--object-format=sha1").await;
+        let read = read_bundle(turn().await, bundle, commit).await.unwrap();
+        let read = read.unwrap();
+        assert!(read.truncated);
+        assert_eq!(read.files.len(), MAX_FILES);
+        for (file, text) in read.files.iter().zip(&texts) {
+            assert_eq!(file.content.as_ref(), Some(text));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_repository_is_not_read_again() {
+        use crate::{
+            Visibility,
+            testing::{ALICE, BOB, body, headers, state},
+        };
+        use axum::extract::{Path, State};
+        let s = state().await;
+        let small: [(&str, &[u8]); 1] = [("a.md", b"small")];
+        let (bundle, commit) = bundle_of(&small, 0, "--object-format=sha1").await;
+        crate::tests::pushed(&s, "s.udd", Visibility::Private, &bundle).await;
+        let change = async |statement: &'static str, value: &str| {
+            let done = sqlx::query(statement).bind(value).execute(&s.db).await;
+            assert_eq!(done.unwrap().rows_affected(), 1);
+        };
+        change("UPDATE starter_bundles SET commit_id = $1", &commit).await;
+        let ask = async |account: &str, known: Option<&str>| {
+            let mut headers = headers(account);
+            if let Some(known) = known {
+                headers.insert("if-none-match", known.parse().unwrap());
+            }
+            crate::files(State(s.clone()), headers, Path("s.udd".into())).await
+        };
+        let full = ask(ALICE, None).await.unwrap();
+        let tag = full.headers()["etag"].to_str().unwrap().to_owned();
+        assert_eq!(body(full).await["files"][0]["content"], "small");
+        let same = ask(ALICE, Some(&tag)).await.unwrap();
+        assert_eq!(same.status(), 304);
+        assert_eq!(same.headers()["cache-control"], "private, no-cache");
+        assert_eq!(ask(BOB, Some(&tag)).await.unwrap_err().0, 404);
+        // Another file is another answer, and this one is not in the bucket.
+        let other = "0".repeat(64);
+        change("UPDATE starter_bundles SET sha256 = $1", &other).await;
+        assert_eq!(ask(ALICE, Some(&tag)).await.unwrap_err().0, 503);
     }
 
     fn left_in(place: &TempDir) -> usize {

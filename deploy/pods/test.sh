@@ -8,6 +8,4 @@ docker image inspect "$image" >/dev/null
 
 echo "== Two copies, and every call of the API"
 ./two-copies.sh "$image"
-echo "== The former server and the new one"
-./old-and-new.sh "$image"
 echo "All backend tests pass."

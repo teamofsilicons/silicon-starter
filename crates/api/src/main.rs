@@ -1,5 +1,5 @@
-//! `serve` runs the server, `migrate` prepares the database, `move-data` copies the former data into it.
-use silicon_starter_api::{db, move_data, run, start_log};
+//! `serve` runs the server, `migrate` prepares the database.
+use silicon_starter_api::{db, run, start_log};
 
 const THREADS_SETTING: &str = "STARTER_THREADS";
 
@@ -42,7 +42,6 @@ async fn command() -> Result<(), String> {
             run(&bind).await
         }
         Some("migrate") => db::migrate(&db::connect_from_env().await?).await,
-        Some("move-data") => move_data::run().await,
-        Some(_) => Err("Use serve, migrate or move-data".into()),
+        Some(_) => Err("Use serve or migrate".into()),
     }
 }

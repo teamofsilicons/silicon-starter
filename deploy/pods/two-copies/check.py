@@ -1,19 +1,23 @@
-"""The questions of the two copies test, asked from outside like any client. two-copies.sh runs it."""
+"""The questions of the two copies test, asked from outside like any client. two-copies.sh runs it.
+
+It uses the addresses from before 0.6, as installed programs do. calls.py uses the ones of today.
+"""
 import base64
 import concurrent.futures as pool
 import hashlib
 import hmac
 import http.client
 import json
+import os
 import pathlib
 import sys
 import threading
 import time
 import uuid
 
-COPIES = ("copy-1", "copy-2")
+COPIES = tuple(os.environ.get("COPIES", "copy-1:8080 copy-2:8080").split())
 WEBSITE = "http://127.0.0.1:5173"
-WORK = pathlib.Path("/work")
+WORK = pathlib.Path(os.environ.get("WORK", "/work"))
 YAML = (
     "silicon:\n  id: si:starter\n  timezone: UTC\nisi:\n  registry:\n    model: fast\n"
     "access:\n  registry: []\nflow: []\n# grüße 🌱\n"
@@ -22,7 +26,7 @@ YAML = (
 
 def ask(copy, method, path, body=None, headers=None, timeout=60):
     """One request on a connection of its own. Returns status, body as bytes, and the cookies it set."""
-    connection = http.client.HTTPConnection(copy, 8080, timeout=timeout)
+    connection = http.client.HTTPConnection(copy, timeout=timeout)
     try:
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
         sent = {"content-type": "application/json", **(headers or {})}
@@ -122,8 +126,8 @@ def shared():
         list(people.map(lambda n: good(both(n), "GET", "/api/v1/starters/s.garden/archive"), range(100)))
         list(people.map(lambda n: good(both(n), "POST", "/api/v1/starters/s.garden/star", headers=carol), range(40)))
         after = good(two, "GET", "/api/v1/starters/s.garden")
-        assert after["downloads"] - before["downloads"] == 100 and after["stars"] - before["stars"] == 40, after
-        passed("100 downloads and 40 stars at the same time on both copies are all counted")
+        assert after["downloads"] - before["downloads"] == 100 and after["stars"] - before["stars"] == 1, after
+        passed("100 downloads at the same time on both copies are all counted, and 40 stars of one account are one")
 
         race = {**starter, "id": "s.race", "visibility": "private"}
         codes = list(people.map(lambda n: ask(both(n), "POST", "/api/v1/starters", race, alice)[0], range(20)))

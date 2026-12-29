@@ -62,7 +62,7 @@ pub(super) async fn context_guard(
 ) -> Response {
     // The website's page sends large publications here itself. Its cookie stays with the
     // website, so a permission stands in for the session, and every check below applies.
-    if request.uri().path() == "/api/v1/blocks"
+    if request.uri().path() == "/v1/blocks"
         && let Some(permission) = request.headers_mut().remove("x-starter-upload")
     {
         let session = s
@@ -79,15 +79,16 @@ pub(super) async fn context_guard(
     }
     let headers = request.headers();
     let path = request.uri().path();
-    let protected = path.starts_with("/api/")
+    let sign_in = path.starts_with("/v1/auth/") || path.starts_with("/v1/webhooks/");
+    let protected = !sign_in
         || matches!(
             path,
-            "/auth/context" | "/auth/contexts" | "/auth/logout" | "/auth/upload"
+            "/v1/auth/context" | "/v1/auth/contexts" | "/v1/auth/logout" | "/v1/auth/upload"
         );
     let marker = headers
         .get("x-starter-context")
         .and_then(|v| v.to_str().ok());
-    if protected || (matches!(path, "/auth/session" | "/auth/cli/status") && marker.is_some()) {
+    if protected || (path == "/v1/auth/session" && marker.is_some()) {
         if headers.get_all("x-starter-session").iter().count() > 1
             || headers.get_all("x-starter-context").iter().count() > 1
         {
@@ -95,7 +96,13 @@ pub(super) async fn context_guard(
         }
         let secret = session_id(headers);
         if let Some(id) = secret {
-            match s.auth.get(&id).await {
+            // Asked live before a change. The handler then finds the answer remembered.
+            let seen = if request.method().is_safe() {
+                session_tokens(&s, &id).await
+            } else {
+                live_tokens(&s, &id).await
+            };
+            match seen {
                 Ok(Some(tokens)) if marker == Some(tokens.context_id.as_str()) => {}
                 Ok(Some(_)) => return changed().into_response(),
                 Ok(None) => return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"session_expired","message":"This sign-in has expired or was revoked. Sign in again."}}))).into_response(),
@@ -407,9 +414,6 @@ pub(super) async fn auth_cli_complete(
         )
             .into_response(),
     }
-}
-pub(super) async fn auth_cli_status(headers: HeaderMap, State(s): State<AppState>) -> Response {
-    auth_session(headers, State(s)).await
 }
 pub(super) async fn auth_session(headers: HeaderMap, State(s): State<AppState>) -> Response {
     match s.auth.status(session_id(&headers).as_deref()).await {

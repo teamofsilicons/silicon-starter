@@ -5,7 +5,6 @@ use crate::{
     block_records::{self, NewVersion},
     catalog,
     db::test_pool,
-    namespaces,
     objects::{Kind, Objects, Stored},
     seal::Sealer,
 };
@@ -73,6 +72,10 @@ pub(crate) async fn copies() -> (AppState, AppState) {
         on(another_copy(&db, 2), objects),
     )
 }
+pub(crate) async fn body(answer: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(answer.into_body(), usize::MAX);
+    serde_json::from_slice(&bytes.await.unwrap()).unwrap()
+}
 pub(crate) async fn sql(s: &AppState, statement: &'static str) {
     sqlx::query(statement).execute(&s.db).await.unwrap();
 }
@@ -84,7 +87,7 @@ pub(crate) async fn downloads(s: &AppState, id: &str) -> u64 {
         .downloads
 }
 
-/// Saves a snapshot of the former server, as `move-data` would.
+/// Saves records as the former server wrote them, some with less than today's.
 pub(crate) async fn keep(s: &AppState, snapshot: Value) {
     fn part<T: for<'a> Deserialize<'a>>(snapshot: &Value, name: &str) -> HashMap<String, T> {
         serde_json::from_value(snapshot.get(name).cloned().unwrap_or(json!({}))).unwrap()
@@ -101,7 +104,6 @@ pub(crate) async fn keep(s: &AppState, snapshot: Value) {
         content_base64: String,
         search_text: String,
     }
-    let snapshot = namespaces::migrate(snapshot).unwrap();
     for starter in part::<Starter>(&snapshot, "starters").values() {
         assert!(catalog::create(&s.db, starter).await.unwrap());
     }
