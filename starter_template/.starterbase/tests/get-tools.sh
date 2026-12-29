@@ -6,8 +6,8 @@
 # SHA256SUMS file of that release.
 set -euo pipefail
 
-starter_version=v0.5.0
-starter_sha256=e48ff69cd40ee532878d01a953192caeceddf61508992057c8f8c79f34d36e10
+starter_version=v0.6.0
+starter_sha256=3a1047fe60930b0e028aa5d411ac56d2c040e3c7191c7b69e969494d98641602
 stemcell_version=v8.1.0
 stemcell_sha256=138557908c453d8cad7a8eb8c625d38fbafe35f1726d09928b2fd7065743dbdf
 
