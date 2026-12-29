@@ -12,6 +12,7 @@ import { PixelMark } from './pixel-mark';
 import { Readme } from './readme';
 import { useSession } from './session';
 import { Ago, downloadFile, ErrorMessage, Loading, useResource, type Block, type BlockContent, type Starter } from './shared';
+import { useTyped } from './typed';
 import { Badge, Button, Icon, Input, PageBar, Select, Textarea } from './ui';
 
 const typeOf = (kind: string) => catalogTypes.find(type => type.kind === kind)!;
@@ -67,25 +68,26 @@ export function BlockPage({ id, initial }: { id: string; initial: BlockInitial }
 export function PublishBlock(props: { id?: string; initialKind?: Block['kind'] }) {
   const { ready, session } = useSession();
   if (!ready) return <><PageBar title="Publish" /><div className="page"><Loading>Checking your session…</Loading></div></>;
-  const draftKey = blockDraftKey(API, session.context_id || 'anonymous', props.id);
-  return <BlockEditor key={draftKey} {...props} draftKey={draftKey} />;
+  // The account, not the sign-in: a draft has to be there after the next sign-in too. Until December 2026 it was the sign-in.
+  const draftKey = blockDraftKey(API, session.actor?.uuid || 'anonymous', props.id);
+  const formerKey = blockDraftKey(API, session.context_id || 'anonymous', props.id);
+  return <BlockEditor key={draftKey} {...props} draftKey={draftKey} formerKey={formerKey} />;
 }
 
-function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey: string }) {
+function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey: string; formerKey: string }) {
   const { session, login, backend } = useSession();
   const router = useRouter();
   const account = session.actor;
   const [kind, setKind] = useState<Block['kind']>(props.initialKind || 'gene');
-  const [id, setId] = useState('');
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
+  const form = `block:${props.id || `new ${props.initialKind || ''}`}`;
+  const id = useTyped(`${form}:id`), name = useTyped(`${form}:name`), description = useTyped(`${form}:description`), text = useTyped(`${form}:text`);
   const [visibility, setVisibility] = useState('public');
-  const [text, setText] = useState('');
   const [archive, setArchive] = useState<File>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<BlockDraft>();
   const [restoring, setRestoring] = useState(true);
+  const { fill: fillId } = id, { fill: fillName } = name, { fill: fillDescription } = description, { fill: fillText } = text;
   const active = useRef(false);
   const submitting = useRef(false);
   const existing = useResource<Block>(props.id ? `/api/v1/blocks/${encodeURIComponent(props.id)}` : false);
@@ -95,28 +97,37 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
   useEffect(() => {
     active.current = true;
     let cancelled = false;
-    void blockDraftStore(props.draftKey, 'read').then(draft => {
+    const read = async () => {
+      const draft = await blockDraftStore(props.draftKey, 'read');
+      const former = draft ? undefined : await blockDraftStore(props.formerKey, 'read');
+      if (!former) return draft;
+      await blockDraftStore(props.draftKey, 'write', former);
+      await blockDraftStore(props.formerKey, 'remove');
+      return former;
+    };
+    void read().then(draft => {
       if (cancelled) return;
       if (draft) {
         setPending(draft);
         const body = draft.body, identifier = parseBlockId(String(body.id));
-        setKind(identifier.kind); setId(identifier.name);
-        setName(String(body.name || '')); setDescription(String(body.description || ''));
-        setVisibility(String(body.visibility)); setText(String(body.text || ''));
+        setKind(identifier.kind); fillId(identifier.name);
+        fillName(String(body.name || '')); fillDescription(String(body.description || ''));
+        setVisibility(String(body.visibility)); fillText(String(body.text || ''));
       }
       setRestoring(false);
     }).catch(error => { if (!cancelled) setError(message(error)); });
     return () => { cancelled = true; active.current = false; };
-  }, [props.draftKey]);
+  }, [props.draftKey, props.formerKey, fillId, fillName, fillDescription, fillText]);
 
   useEffect(() => {
     const current = existing.data;
     if (restoring || pending || existing.error || !current || existingContent.error) return;
     if (current.kind === 'gene' && !existingContent.data) return;
-    setKind(current.kind); setId(parseBlockId(current.id).name);
-    setName(current.name); setDescription(current.description); setVisibility(current.visibility);
-    setText(existingContent.data?.text || '');
-  }, [existing.data, existing.error, existingContent.data, existingContent.error, pending, restoring]);
+    setKind(current.kind); fillId(parseBlockId(current.id).name); setVisibility(current.visibility);
+    if (!name.kept) fillName(current.name);
+    if (!description.kept) fillDescription(current.description);
+    if (!text.kept) fillText(existingContent.data?.text || '');
+  }, [existing.data, existing.error, existingContent.data, existingContent.error, pending, restoring, name.kept, description.kept, text.kept, fillId, fillName, fillDescription, fillText]);
 
   const discard = async () => {
     try { await blockDraftStore(props.draftKey, 'remove'); if (active.current) { setPending(undefined); setError(''); setRestoring(false); } }
@@ -141,8 +152,8 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
             reader.onerror = () => reject(new Error('Could not read the ZIP file.'));
             reader.readAsDataURL(archive);
           });
-        } else if (new TextEncoder().encode(text).length > 1024 * 1024) throw new Error('The gene must be 1 MiB or smaller.');
-        draft = { key: crypto.randomUUID(), body: { id: `${typeOf(kind).prefix}${id.trim()}`, name: name.trim(), description: description.trim(), visibility, ...(kind === 'gene' ? { text } : { archive_base64 }) } };
+        } else if (new TextEncoder().encode(text.value).length > 1024 * 1024) throw new Error('The gene must be 1 MiB or smaller.');
+        draft = { key: crypto.randomUUID(), body: { id: `${typeOf(kind).prefix}${id.value.trim()}`, name: name.value.trim(), description: description.value.trim(), visibility, ...(kind === 'gene' ? { text: text.value } : { archive_base64 }) } };
         await blockDraftStore(props.draftKey, 'write', draft);
         if (!active.current) return;
         setPending(draft);
@@ -150,6 +161,7 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
       if (!active.current) return;
       const item = await upload<Block>(backend, '/api/v1/blocks', { headers: { 'Idempotency-Key': draft.key }, body: JSON.stringify(draft.body) });
       await blockDraftStore(props.draftKey, 'remove');
+      for (const field of [id, name, description, text]) field.forget();
       if (active.current) router.push(blockUrl(item.id));
     } catch (error) { if (active.current) setError(message(error)); }
     finally { submitting.current = false; if (active.current) setSaving(false); }
@@ -166,13 +178,13 @@ function BlockEditor(props: { id?: string; initialKind?: Block['kind']; draftKey
         <fieldset className="form" disabled={!!pending || restoring || saving}>
           <p className="notice">Publishing as <code>{account.id}</code></p>
           <Select label="Type" disabled={locked} value={kind} onChange={event => { setKind(event.currentTarget.value as Block['kind']); setArchive(undefined); }} options={catalogTypes.filter(type => type.kind !== 'starter').map(type => ({ value: type.kind, label: type.label }))} />
-          <Input label="Global name" prefix={typeOf(kind).prefix} required disabled={!!props.id} pattern="[a-z0-9\-]{1,128}" maxLength={128} title="Use lowercase letters, numbers, and hyphens." value={id} onChange={event => setId(event.currentTarget.value)} placeholder="my-block" hint="Lowercase letters, numbers, and hyphens. Names are unique within each type and belong to their original publisher." />
-          <Input label="Name" value={name} onChange={event => setName(event.currentTarget.value)} />
-          <Input label="Description" value={description} onChange={event => setDescription(event.currentTarget.value)} />
+          <Input label="Global name" prefix={typeOf(kind).prefix} required disabled={!!props.id} pattern="[a-z0-9\-]{1,128}" maxLength={128} title="Use lowercase letters, numbers, and hyphens." value={id.value} onChange={event => id.type(event.currentTarget.value)} placeholder="my-block" hint="Lowercase letters, numbers, and hyphens. Names are unique within each type and belong to their original publisher." />
+          <Input label="Name" value={name.value} onChange={event => name.type(event.currentTarget.value)} />
+          <Input label="Description" value={description.value} onChange={event => description.type(event.currentTarget.value)} />
           <Select label="Visibility" disabled={locked} value={visibility} onChange={event => setVisibility(event.currentTarget.value)} options={[{ value: 'public', label: 'Public' }, { value: 'private', label: 'Private · only your account' }]} />
-          {kind === 'gene' ? <><Textarea label="Gene Markdown" required rows={16} value={text} onChange={event => setText(event.currentTarget.value)} placeholder={'# My gene\n\nWrite the prompt to include in the silicon’s DNA.'} />
-            <details className="box"><summary>Preview Markdown</summary><div className="box-body"><Readme content={text} link={hash} /></div></details></>
-            : <Input key={kind} label="ZIP archive" type="file" required accept=".zip,application/zip" onChange={event => setArchive(event.currentTarget.files?.[0])} hint={<>Include <code>{kind === 'isi' ? 'isi.yaml' : 'function.yaml'}</code> at the archive root with exactly one {typeOf(kind).label}, plus supporting files. {kind === 'isi' && <>The ISI name must be <code>{id || 'my-block'}</code>. </>}Maximum ZIP size: 8 MiB.</>} />}
+          {kind === 'gene' ? <><Textarea label="Gene Markdown" required rows={16} value={text.value} onChange={event => text.type(event.currentTarget.value)} placeholder={'# My gene\n\nWrite the prompt to include in the silicon’s DNA.'} />
+            <details className="box"><summary>Preview Markdown</summary><div className="box-body"><Readme content={text.value} link={hash} /></div></details></>
+            : <Input key={kind} label="ZIP archive" type="file" required accept=".zip,application/zip" onChange={event => setArchive(event.currentTarget.files?.[0])} hint={<>Include <code>{kind === 'isi' ? 'isi.yaml' : 'function.yaml'}</code> at the archive root with exactly one {typeOf(kind).label}, plus supporting files. {kind === 'isi' && <>The ISI name must be <code>{id.value || 'my-block'}</code>. </>}Maximum ZIP size: 8 MiB.</>} />}
         </fieldset>
         {pending && <div className="notice"><p>Your original publication is saved for this account. Retry it when you are ready.</p><Button disabled={saving} onClick={discard}>Discard saved retry</Button></div>}
         {error && <ErrorMessage error={error} />}
@@ -200,11 +212,8 @@ export const PublishChoices = () => <><PageBar title="Publish" /><div className=
 function CreateStarter() {
   const { ready, session, login } = useSession();
   const router = useRouter();
-  const [id, setId] = useState('');
+  const id = useTyped('starter:id'), name = useTyped('starter:name'), description = useTyped('starter:description'), yaml = useTyped('starter:yaml');
   const account = session.actor;
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [yaml, setYaml] = useState('');
   const [visibility, setVisibility] = useState('public');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -215,7 +224,8 @@ function CreateStarter() {
     if (!session.authenticated || !account) { login(); return; }
     submitting.current = true; setSaving(true); setError('');
     try {
-      const item = await api<Starter>('/api/v1/starters', { method: 'POST', body: JSON.stringify({ id: `${typeOf('starter').prefix}${id.trim()}`, name: name.trim(), description: description.trim(), yaml, visibility, tags: [] }) });
+      const item = await api<Starter>('/api/v1/starters', { method: 'POST', body: JSON.stringify({ id: `${typeOf('starter').prefix}${id.value.trim()}`, name: name.value.trim(), description: description.value.trim(), yaml: yaml.value, visibility, tags: [] }) });
+      for (const field of [id, name, description, yaml]) field.forget();
       router.push(repoUrl(item.id));
     } catch (error) { setError(message(error)); }
     finally { submitting.current = false; setSaving(false); }
@@ -226,11 +236,11 @@ function CreateStarter() {
       <p className="lead">Give your architecture a global name. Use the CLI to push repository files and publish releases.</p>
       {!ready ? <Loading>Checking your session…</Loading> : !session.authenticated || !account ? <SignIn /> : <form className="form" onSubmit={submit}>
         <p className="notice">Publishing as <code>{account.id}</code></p>
-        <Input label="Global name" prefix={typeOf('starter').prefix} required pattern="[a-z0-9\-]{1,128}" maxLength={128} title="Use lowercase letters, numbers, and hyphens; dots are not allowed." value={id} onChange={event => setId(event.currentTarget.value)} placeholder="starter-name" />
-        <Input label="Name" required value={name} onChange={event => setName(event.currentTarget.value)} />
-        <Input label="Description" value={description} onChange={event => setDescription(event.currentTarget.value)} />
+        <Input label="Global name" prefix={typeOf('starter').prefix} required pattern="[a-z0-9\-]{1,128}" maxLength={128} title="Use lowercase letters, numbers, and hyphens; dots are not allowed." value={id.value} onChange={event => id.type(event.currentTarget.value)} placeholder="starter-name" />
+        <Input label="Name" required value={name.value} onChange={event => name.type(event.currentTarget.value)} />
+        <Input label="Description" value={description.value} onChange={event => description.type(event.currentTarget.value)} />
         <Select label="Visibility" value={visibility} onChange={event => setVisibility(event.currentTarget.value)} options={[{ value: 'public', label: 'Public' }, { value: 'private', label: 'Private' }]} />
-        <Textarea label="silicon.yaml" required rows={13} value={yaml} onChange={event => setYaml(event.currentTarget.value)} spellCheck={false} placeholder="Paste your silicon.yaml configuration" />
+        <Textarea label="silicon.yaml" required rows={13} value={yaml.value} onChange={event => yaml.type(event.currentTarget.value)} spellCheck={false} placeholder="Paste your silicon.yaml configuration" />
         {error && <ErrorMessage error={error} />}
         <div className="form-actions"><Link className="button" href="/new">Cancel</Link><Button type="submit" variant="primary" disabled={saving}>{saving ? 'Creating…' : 'Publish starter'}</Button></div>
       </form>}
