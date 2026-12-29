@@ -126,7 +126,7 @@ impl Accounts {
     }
     pub async fn exchange_slt(&self, slt: &str) -> Result<Value, Error> {
         self.post(
-            "/oauth/token",
+            "/v1/oauth/token",
             &json!({"grant_type":"urn:silicon:params:oauth:grant-type:slt","slt":slt}),
             None,
         )
@@ -138,37 +138,37 @@ impl Accounts {
         redirect_uri: &str,
         verifier: &str,
     ) -> Result<Value, Error> {
-        self.post("/oauth/token", &json!({"grant_type":"authorization_code","code":code,"redirect_uri":redirect_uri,"code_verifier":verifier}), None).await
+        self.post("/v1/oauth/token", &json!({"grant_type":"authorization_code","code":code,"redirect_uri":redirect_uri,"code_verifier":verifier}), None).await
     }
     pub async fn device_start(&self) -> Result<Value, Error> {
         self.post(
-            "/device/authorize",
+            "/v1/device/authorize",
             &json!({"client_id":self.app_id,"client_label":"Silicon Starter CLI"}),
             None,
         )
         .await
     }
     pub async fn device_complete(&self, code: &str) -> Result<Value, Error> {
-        self.post("/oauth/token", &json!({"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":code}), None).await
+        self.post("/v1/oauth/token", &json!({"grant_type":"urn:ietf:params:oauth:grant-type:device_code","device_code":code}), None).await
     }
     pub async fn refresh(&self, token: &str) -> Result<Value, Error> {
         self.post(
-            "/oauth/token",
+            "/v1/oauth/token",
             &json!({"grant_type":"refresh_token","refresh_token":token}),
             None,
         )
         .await
     }
     pub async fn introspect(&self, token: &str) -> Result<Value, Error> {
-        self.post("/oauth/introspect", &json!({"token":token}), None)
+        self.post("/v1/oauth/introspect", &json!({"token":token}), None)
             .await
     }
     pub async fn revoke(&self, token: &str) -> Result<(), Error> {
-        self.post("/oauth/revoke", &json!({"token":token}), None)
+        self.post("/v1/oauth/revoke", &json!({"token":token}), None)
             .await
             .map(|_| ())
     }
     pub async fn user_proof(&self, subject: &str, scope: &str) -> Result<Value, Error> {
-        self.post("/proofs/user-verification", &json!({"subject_token":subject,"receiving_app":"briefcase","scopes":[scope],"access_ttl_seconds":120}), Some(&uuid::Uuid::new_v4().to_string())).await
+        self.post("/v1/proofs/user-verification", &json!({"subject_token":subject,"receiving_app":"briefcase","scopes":[scope],"access_ttl_seconds":120}), Some(&uuid::Uuid::new_v4().to_string())).await
     }
 }
