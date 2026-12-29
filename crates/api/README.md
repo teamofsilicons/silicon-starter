@@ -96,4 +96,5 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 - It serves no pages. The page people return to after sign-in is part of the website.
 - A sign-in belongs to the Accounts it came from and is never sent to another one. After a change of Accounts, people sign in again.
 - Publishing a block accepts requests up to 12 MB. A push is limited to 2 MB, the default of axum.
+- Long answers are compressed for clients that accept gzip, except those of a sign-in.
 - Reading or changing a private entry of someone else answers 404 or 403, so a missing entry may just be private.

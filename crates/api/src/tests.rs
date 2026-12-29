@@ -601,3 +601,32 @@ async fn a_request_that_hangs_does_not_keep_the_server() {
     .unwrap();
     assert!(!hanging.is_finished());
 }
+
+#[tokio::test]
+async fn long_answers_are_compressed_for_those_who_can_read_them() {
+    let s = state().await;
+    pushed(&s, "s.udd", Visibility::Public, b"bundle").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let app = router(s.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let get = async |path: &str, accepts: &str| {
+        let request = s.http.get(format!("{address}{path}"));
+        request
+            .header("accept-encoding", accepts)
+            .send()
+            .await
+            .unwrap()
+    };
+    for (path, accepts, packed) in [
+        ("/api/v1/starters", "gzip, br", true),
+        ("/api/v1/starters", "identity", false),
+        ("/api/v1/starters/s.udd/archive", "gzip", true),
+        ("/auth/session", "gzip", false),
+    ] {
+        let answer = get(path, accepts).await;
+        assert_eq!(answer.status(), 200, "{path}");
+        let encoding = answer.headers().get("content-encoding");
+        assert_eq!(encoding.is_some_and(|e| e == "gzip"), packed, "{path}");
+    }
+}

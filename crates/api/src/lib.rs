@@ -137,6 +137,8 @@ pub fn router(state: AppState) -> Router {
             "/api/v1/starters/{id}/discussions",
             get(discussions).post(add_discussion),
         )
+        // Only up to here: an answer of a sign-in holds a secret, and its size must not say anything about it.
+        .layer(tower_http::compression::CompressionLayer::new())
         .route("/auth/login", get(auth_login))
         .route("/auth/attempt", post(auth_attempt))
         .route("/auth/callback", post(auth_callback))
