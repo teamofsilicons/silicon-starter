@@ -1,6 +1,6 @@
 # Releasing the CLI
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -27,20 +27,32 @@ bash scripts/build-cli-release.sh
 
 ## Release
 
-First raise the version in `crates/cli/Cargo.toml` and update `Cargo.lock`. This example releases 0.5.0:
+First raise the version in `crates/cli/Cargo.toml` and update `Cargo.lock`. The backend must be live before: 0.6 and newer use its addresses under `/v1`. This example releases 0.6.0:
 
 ```sh
 silicon-apps login status --json
 silicon-apps capabilities --json
 silicon-apps setup starter show --json
-silicon-apps upload starter target/cli-release/starter-apps-0.5.0-linux-x86_64.tar.gz --target linux-x86_64 --json
-silicon-apps release starter --version 0.5.0 --package <package-id> --notes 'Global names for starters, genes, ISIs and functions' --json
-silicon-apps promote starter <release-id> --version 0.5.0 --json
+silicon-apps upload starter target/cli-release/starter-apps-0.6.0-linux-x86_64.tar.gz --target linux-x86_64 --json
+silicon-apps upload starter target/cli-release/starter-apps-0.6.0-macos-aarch64.tar.gz --target macos-aarch64 --confirm-platform-checks --json
+silicon-apps release starter --version 0.6.0 --package <package-id> --notes '<text below>' --json
+silicon-apps promote starter <release-id> --version 0.6.0 --json
 silicon-apps publish starter --json
 silicon-apps install starter
 ```
 
-Upload each kind of computer separately, then repeat `--package` for every accepted package when you release.
+Upload each kind of computer separately, all nine, then repeat `--package` for every accepted package when you release. Silicon Apps tests Linux packages itself. For macOS and Windows it trusts you: run `starter --help`, `starter accounts --json` and `starter login status --json` on such a computer first, then add `--confirm-platform-checks`.
+
+After the GitHub release, set `starter_version` and its checksum in `starter_template/.starterbase/tests/get-tools.sh`.
+
+### Notes for 0.6.0
+
+- `starter push` and `starter publish` stop when a starter holds real credentials, also in its history.
+- An update downloads nothing when there is nothing newer.
+- Errors say in a sentence what went wrong and what to do.
+- When an update conflicts with your changes, you see what Git said.
+- `starter webhook` and `starter unhook` are gone. They did nothing.
+- An unfinished publication of an older version can be continued.
 
 ## Settings and addresses
 
@@ -48,14 +60,13 @@ The app is set up in [Silicon Developer](https://developers.teamofsilicons.com) 
 
 - Website: `https://starter.teamofsilicons.com`
 - Return address after sign-in: `https://starter.teamofsilicons.com/auth/callback`
-- Messages from Accounts: `https://backend.starter.teamofsilicons.com/webhooks/accounts`
+- Messages from Accounts: `https://backend.starter.teamofsilicons.com/webhooks/accounts`, until [the event stream](../../docs/ACCOUNTS.md#changed-handles) replaces it
 
 App secrets and the webhook secret belong only in the API's protected settings.
 
 ## Things that surprise people
 
 - A published version can never change. A fix needs a new version.
-- Silicon Apps tests each package before accepting it. Check that it can test your kind of computer first (`capabilities`): without a tester, a good package can be refused.
 - If a step fails, retry with exactly the same package file and the same idempotency key.
 - Silicon Apps runs `--help`, `accounts --json` and `login status --json` without a sign-in, so these must always work.
 - `starter update` updates downloaded projects, not the CLI.

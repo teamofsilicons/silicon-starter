@@ -1,6 +1,5 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
 
 pub mod blocks;
 mod credentials;
@@ -136,12 +135,6 @@ pub fn validate_silicon_yaml(text: &str) -> Result<(), String> {
         return Err("isi must be a mapping".into());
     }
     Ok(())
-}
-pub fn validate_directory(path: &Path) -> Result<(), String> {
-    let yaml = path.join("silicon.yaml");
-    validate_silicon_yaml(
-        &fs::read_to_string(&yaml).map_err(|e| format!("cannot read {}: {e}", yaml.display()))?,
-    )
 }
 pub const SEED_YAML: &str = "silicon:\n  id: si:starter\n  token: local-development-token\n  timezone: UTC\n  SILICON_HOME: .\n  inference_providers: [all-available-providers]\nisi:\n  registry:\n    model: fast\n    primary_send_mode: global\n    session_type: persistent\n    dna:\n      assemble: []\naccess:\n  registry: []\nflow: []\n";
 

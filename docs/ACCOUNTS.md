@@ -1,6 +1,6 @@
 # Silicon Accounts deployment
 
-Starter 0.4 uses Silicon Accounts and Silicon Apps. Configure the `starter` application in [Silicon Developer](https://developers.teamofsilicons.com/apps/starter), authenticated as `si:tos`.
+Starter uses Silicon Accounts and Silicon Apps. Configure the `starter` application in [Silicon Developer](https://developers.teamofsilicons.com/apps/starter), authenticated as `si:tos`.
 
 ## Runtime configuration
 
@@ -13,16 +13,22 @@ Starter 0.4 uses Silicon Accounts and Silicon Apps. Configure the `starter` appl
 - `SILICON_STARTER_URL`: only for another website; defaults to `https://starter.teamofsilicons.com`.
 - `STARTER_DATABASE_URL`: existing PostgreSQL database.
 
-Register `https://starter.teamofsilicons.com/auth/callback` and the required local development callback. Enable `device_flow` for Carbon CLI sign-in and `remember_browser` for hosted sign-in. Every authenticated request checks Accounts for session revocation. Webhooks update display handles without changing UUID ownership; delayed events never revoke a newer sign-in.
+Register `https://starter.teamofsilicons.com/auth/callback` and the required local development callback. Enable `device_flow` for Carbon CLI sign-in and `remember_browser` for hosted sign-in. The backend asks Accounts about an access token once, hears over its `sign_outs` feed when the sign-in ends, and asks again before every change.
+
+## Changed handles
+
+Accounts tells Starter when a handle changes. The owner's UUID stays the same, so only what people see is updated.
+
+1. Give Starter a subscription in Accounts with `{"delivery": "stream", "updates": ["id_change"]}` (`POST /v1/apps/starter/subscriptions`, with Starter's id and secret). The backend opens the connection itself, as the receiver `starter`, and needs no restart: it tries every five minutes.
+2. The log line "Silicon Accounts does not send events here" stops.
+3. The webhook at `/webhooks/accounts` brings the same messages and stays for one more release. A message that comes both ways does no harm: only a newer change counts. After that, the webhook and `STARTER_ACCOUNTS_WEBHOOK_SECRET` can go.
+
+## Briefcase
 
 Briefcase publication uses fresh, operation-scoped Silicon Accounts User verification proofs. Keep Starter enabled in Briefcase's proof issuer configuration. No app secret or Accounts access token is sent to Briefcase.
 
-## Catalog migration
+## Names and owners
 
-The data of the former server, its sign-ins included, comes over with [`move-data`](../deploy/pods/README.md#move-the-data-of-the-former-server). The former tables and files stay as they are. Nobody has to sign in again, as long as `STARTER_AUTH_ENCRYPTION_KEY` stays the same.
-
-Legacy catalog ownership requires an explicit verified mapping. `STARTER_OWNER_MIGRATION` is a JSON object mapping each previous owner label to `{"uuid":"immutable-account-uuid","id":"si:handle-or-c:handle"}`. The mapping applies only to entries without a UUID, and is saved with the catalog. Never resolve a legacy owner to an account solely because their current handles match. Unmapped entries remain readable according to their existing visibility and cannot be modified until mapped.
-
-Version 0.5 migrates catalog names to the global prefixes `s.`, `g.`, `i.` and `f.`. Creator-prefixed starter IDs become `s.<name>`; legacy block prefixes become their short form. Persisted aliases keep existing links, checkouts and retry receipts working. Ownership UUIDs, versions and content remain unchanged. `move-data` refuses ambiguous name collisions instead of overwriting another creator's entry; resolve any collision before retrying deployment.
+Names are global: `s.`, `g.`, `i.` and `f.` with a name. Older names, such as `alice.udd` or `gene:docker`, still lead to the same entry. Ownership belongs to an account's UUID. An old entry without one stays readable and cannot be changed. Never give it to an account only because the names match.
 
 Back up the runtime secret and retain the previous release before deployment. Never commit credential files. Cross-platform release archives contain only `apps.yaml` and native binaries.

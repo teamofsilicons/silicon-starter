@@ -169,9 +169,7 @@ impl AuthState {
             .clone())
     }
     pub async fn load(&self) -> Result<(), String> {
-        if std::env::var_os("STARTER_ACCOUNTS_APP_SECRET").is_some()
-            || std::env::var_os("ACCOUNTS_APP_SECRET").is_some()
-        {
+        if std::env::var_os("STARTER_ACCOUNTS_APP_SECRET").is_some() {
             self.accounts().await?;
         }
         // On purpose for a practice copy: with another key nobody is signed in, but the records stay.
@@ -717,7 +715,15 @@ impl AuthState {
             })
         }))
     }
+    /// Who is signed in with this. Accounts is asked once per access token, and tells when it ended.
     pub async fn get(&self, id: &str) -> Result<Option<SessionTokens>, String> {
+        self.look_up(id, false).await
+    }
+    /// The same, but Accounts is always asked: for everything that changes something.
+    pub async fn get_live(&self, id: &str) -> Result<Option<SessionTokens>, String> {
+        self.look_up(id, true).await
+    }
+    async fn look_up(&self, id: &str, live: bool) -> Result<Option<SessionTokens>, String> {
         let accounts = self.accounts().await?;
         let key = hash(id);
         let patience = Instant::now() + PATIENCE;
@@ -754,7 +760,7 @@ impl AuthState {
                 continue;
             }
             let mut tokens = saved.session.tokens.clone();
-            let seen = accounts.introspect(&tokens.access_token).await?;
+            let seen = accounts.look(&tokens.access_token, live).await?;
             if seen["active"] != true {
                 // This answer is about the tokens of a moment ago. If another request has renewed them
                 // since, or is doing it now, the session lives on with the new ones.
@@ -790,9 +796,13 @@ impl AuthState {
                 return Err("Silicon Accounts returned a mismatched session identity".into());
             }
             let expires_at = seen["exp"].as_i64().expect("validated expiry");
-            // This runs on every request, so it writes only what is new.
-            if tokens.actor["id"] != seen["id"] || tokens.access_expires_at != expires_at {
-                tokens.actor["id"] = seen["id"].clone();
+            // This runs on every request, so it writes only what is new. A remembered answer may have an
+            // older name than the one another copy has saved.
+            let renamed = live && tokens.actor["id"] != seen["id"];
+            if renamed || tokens.access_expires_at != expires_at {
+                if renamed {
+                    tokens.actor["id"] = seen["id"].clone();
+                }
                 tokens.access_expires_at = expires_at;
                 let session = Session {
                     tokens: tokens.clone(),
@@ -1163,34 +1173,52 @@ pub(crate) fn valid_account_id(id: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::{
-        db::test_pool,
-        move_data::former::{self, World},
+    use crate::{db::test_pool, testing::ALICE};
+    use axum::{
+        Form, Json, Router,
+        body::Body,
+        extract::{Path, Query, State},
+        http::StatusCode,
+        routing::{get, post},
     };
-    use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use ed25519_dalek::{Signer, SigningKey};
     use sqlx::postgres::PgPoolOptions;
     use std::{
         collections::{HashMap, HashSet},
         sync::Mutex,
     };
 
-    const KEY: [u8; 32] = former::KEY;
-    const ALICE: &str = former::ALICE;
+    const KEY: [u8; 32] = [7; 32];
 
     /// Silicon Accounts for these tests. It accepts every one-use secret once, and an access token
     /// only until its refresh token was used.
     #[derive(Clone)]
-    struct Fake {
+    pub(crate) struct Fake {
         url: String,
         says: Arc<Mutex<Says>>,
     }
     #[derive(Default)]
-    struct Says {
+    pub(crate) struct Says {
         /// How often each one-use secret came.
         sent: HashMap<String, usize>,
+        /// The names of the access tokens that count.
         active: HashSet<String>,
+        /// How often it was asked about an access token.
+        asked: usize,
+        /// The public id of the account today.
+        pub(crate) name: String,
+        /// It answers nothing at all.
+        pub(crate) down: bool,
+        /// It ends every event stream and opens none.
+        pub(crate) deaf: bool,
+        /// The feed and the text of each event; its number is its place, from 1 on.
+        events: Vec<(String, Value)>,
+        /// Per feed and receiver: the last event it has confirmed.
+        confirmed: HashMap<(String, String), usize>,
+        streams: Vec<String>,
         /// Seconds that a new access token works.
         lasts: i64,
         /// Before the answer with new tokens, and before the one about an access token.
@@ -1200,22 +1228,65 @@ mod tests {
         first: Vec<(StatusCode, Value)>,
     }
     impl Fake {
-        async fn start() -> Self {
+        pub(crate) async fn start() -> Self {
             let says = Arc::new(Mutex::new(Says {
                 lasts: 600,
+                name: "c:alice".into(),
                 ..Default::default()
             }));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let discovery = json!({
+                "issuer":ISSUER,"authorization_endpoint":format!("{url}/authorize"),
+                "token_endpoint":format!("{url}/v1/oauth/token"),
+                "jwks_uri":format!("{url}/.well-known/jwks.json"),
+            });
+            let x = URL_SAFE_NO_PAD.encode(signer().verifying_key().to_bytes());
+            let keys = json!({"keys":[{"kty":"OKP","crv":"Ed25519","alg":"EdDSA","use":"sig","kid":"k1","x":x}]});
             let router = Router::new()
+                .route(
+                    "/.well-known/openid-configuration",
+                    get(|| async { Json(discovery) }),
+                )
+                .route("/.well-known/jwks.json", get(|| async { Json(keys) }))
+                .route("/v1/apps/starter/users/{uuid}", get(user))
+                .route("/v1/events/stream", get(stream))
+                .route("/v1/events/ack", post(confirm))
                 .route("/v1/oauth/token", post(token))
                 .route("/v1/oauth/introspect", post(introspect))
                 .route("/v1/oauth/revoke", post(revoke))
+                .layer(axum::middleware::from_fn_with_state(
+                    says.clone(),
+                    reachable,
+                ))
                 .with_state(says.clone());
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
             tokio::spawn(async move { axum::serve(listener, router).await });
             Self { url, says }
         }
-        fn change(&self, change: impl FnOnce(&mut Says)) {
+        /// Something happened. Who listens hears it, and who does not hears it later.
+        pub(crate) fn tell(&self, feed: &str, event: Value) {
+            self.change(|says| says.events.push((feed.into(), event)));
+        }
+        /// The account signs out everywhere.
+        pub(crate) fn sign_out(&self) {
+            self.change(|says| says.active.clear());
+            self.tell("sign_outs", json!({"account_uuid":ALICE}));
+        }
+        pub(crate) fn asked(&self) -> usize {
+            self.says.lock().unwrap().asked
+        }
+        pub(crate) fn streams(&self, feed: &str) -> usize {
+            let says = self.says.lock().unwrap();
+            says.streams.iter().filter(|open| *open == feed).count()
+        }
+        /// How many account events this receiver has not confirmed.
+        pub(crate) fn waiting(&self, receiver: &str) -> usize {
+            let says = self.says.lock().unwrap();
+            let done = says.confirmed[&("account_events".into(), receiver.into())];
+            let feed = says.events.iter().skip(done);
+            feed.filter(|(feed, _)| feed == "account_events").count()
+        }
+        pub(crate) fn change(&self, change: impl FnOnce(&mut Says)) {
             change(&mut self.says.lock().unwrap());
         }
         /// Every secret that came more than once.
@@ -1233,7 +1304,7 @@ mod tests {
             sent.map(|(_, count)| count).sum()
         }
         /// A copy of the server with two connections: holding one while waiting for another would show.
-        fn copy(&self, db: &PgPool) -> AuthState {
+        pub(crate) fn copy(&self, db: &PgPool) -> AuthState {
             let db = PgPoolOptions::new()
                 .max_connections(2)
                 .acquire_timeout(Duration::from_secs(5))
@@ -1247,6 +1318,134 @@ mod tests {
             (self.copy(&db), self.copy(&db))
         }
     }
+    const ISSUER: &str = "https://accounts.example";
+    fn signer() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+    /// An access token as Accounts makes them.
+    fn access_token(name: &str) -> String {
+        let part = |value: Value| URL_SAFE_NO_PAD.encode(value.to_string());
+        let claims = json!({
+            "iss":ISSUER,"aud":"starter","sub":ALICE,"mid":format!("starter:{ALICE}"),"fid":"f",
+            "jti":name,"exp":Utc::now().timestamp() + 1800,
+        });
+        let signed = format!(
+            "{}.{}",
+            part(json!({"alg":"EdDSA","kid":"k1"})),
+            part(claims)
+        );
+        let signature = signer().sign(signed.as_bytes()).to_bytes();
+        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+    fn name_of(token: &str) -> String {
+        if let Some(name) = token.strip_prefix("sar_") {
+            return name.into();
+        }
+        let claims = token.split('.').nth(1).unwrap();
+        let claims = URL_SAFE_NO_PAD.decode(claims).unwrap();
+        let claims: Value = serde_json::from_slice(&claims).unwrap();
+        claims["jti"].as_str().unwrap().into()
+    }
+    type Shared = State<Arc<Mutex<Says>>>;
+    async fn reachable(
+        State(says): Shared,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        if says.lock().unwrap().down {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        next.run(request).await
+    }
+    async fn user(
+        State(says): Shared,
+        Path(uuid): Path<String>,
+    ) -> Result<Json<Value>, StatusCode> {
+        if uuid != ALICE {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let name = says.lock().unwrap().name.clone();
+        Ok(Json(json!({
+            "uuid":uuid,"membership_id":format!("starter:{uuid}"),"id":name,"kind":"carbon","display_name":"Alice",
+        })))
+    }
+    /// Everything that was not confirmed, `ready`, and then what happens.
+    async fn stream(
+        State(says): Shared,
+        Query(asked): Query<HashMap<String, String>>,
+    ) -> Result<Body, StatusCode> {
+        struct Open {
+            says: Arc<Mutex<Says>>,
+            feed: String,
+            sent: usize,
+            ready: bool,
+        }
+        impl Drop for Open {
+            fn drop(&mut self) {
+                let mut says = self.says.lock().unwrap();
+                let place = says.streams.iter().position(|open| *open == self.feed);
+                says.streams.remove(place.unwrap());
+            }
+        }
+        let feed = asked["feed"].clone();
+        let mut first = ": connected\n\n".to_owned();
+        let sent = {
+            let mut says = says.lock().unwrap();
+            if says.deaf {
+                return Err(StatusCode::SERVICE_UNAVAILABLE);
+            }
+            says.streams.push(feed.clone());
+            let now = says.events.len();
+            let receiver = (feed.clone(), asked["receiver"].clone());
+            *says.confirmed.entry(receiver).or_insert_with(|| {
+                first += &format!("event: reset\ndata: {{}}\nid: {now}\n\n");
+                now
+            })
+        };
+        let open = Open {
+            says,
+            feed,
+            sent,
+            ready: false,
+        };
+        let events =
+            futures_util::stream::unfold((open, first), |(mut open, mut text)| async move {
+                loop {
+                    {
+                        let says = open.says.lock().unwrap();
+                        if says.deaf || says.down {
+                            return None;
+                        }
+                        for (place, (feed, event)) in says.events.iter().enumerate().skip(open.sent)
+                        {
+                            if *feed == open.feed {
+                                let kind = event["type"].as_str().unwrap_or("signed_out");
+                                text +=
+                                    &format!("event: {kind}\ndata: {event}\nid: {}\n\n", place + 1);
+                            }
+                        }
+                        open.sent = says.events.len();
+                    }
+                    if !open.ready {
+                        open.ready = true;
+                        text += "event: ready\ndata: {}\n\n";
+                    }
+                    if !text.is_empty() {
+                        return Some((Ok::<_, std::io::Error>(text), (open, String::new())));
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            });
+        Ok(Body::from_stream(events))
+    }
+    async fn confirm(State(says): Shared, Json(body): Json<Value>) -> StatusCode {
+        let text = |name: &str| body[name].as_str().unwrap().to_owned();
+        let id = body["id"].as_u64().unwrap() as usize;
+        let receiver = (text("feed"), text("receiver"));
+        says.lock().unwrap().confirmed.insert(receiver, id);
+        StatusCode::NO_CONTENT
+    }
     type Answer = (StatusCode, Json<Value>);
     async fn token(State(says): State<Arc<Mutex<Says>>>, Json(body): Json<Value>) -> Answer {
         let secret = ["code", "slt", "device_code", "refresh_token"]
@@ -1258,7 +1457,9 @@ mod tests {
             let mut says = says.lock().unwrap();
             *says.sent.entry(secret.clone()).or_default() += 1;
             // From here on the old access token is worth nothing, although the answer is still on its way.
-            says.active.remove(&secret.replace("sar_", "sat_"));
+            if secret.starts_with("sar_") {
+                says.active.remove(&name_of(&secret));
+            }
             (says.delay, says.first.pop())
         };
         sleep(delay).await;
@@ -1267,12 +1468,12 @@ mod tests {
         }
         let mut says = says.lock().unwrap();
         let name = Uuid::new_v4().simple().to_string();
-        says.active.insert(format!("sat_{name}"));
+        says.active.insert(name.clone());
         let end = Utc::now() + chrono::Duration::days(30);
         (
             StatusCode::OK,
             Json(json!({
-                "token_type":"Bearer","access_token":format!("sat_{name}"),
+                "token_type":"Bearer","access_token":access_token(&name),
                 "refresh_token":format!("sar_{name}"),"expires_in":says.lasts,
                 // A refresh never makes a sign-in longer.
                 "refresh_token_expires_at":if secret.starts_with("sar_") {
@@ -1286,12 +1487,16 @@ mod tests {
     }
     async fn introspect(
         State(says): State<Arc<Mutex<Says>>>,
-        Json(body): Json<Value>,
+        Form(body): Form<HashMap<String, String>>,
     ) -> Json<Value> {
-        let token = body["token"].as_str().unwrap();
-        let look = says.lock().unwrap().look;
+        let token = &body["token"];
+        let look = {
+            let mut says = says.lock().unwrap();
+            says.asked += 1;
+            says.look
+        };
         sleep(look).await;
-        let active = says.lock().unwrap().active.contains(token);
+        let active = says.lock().unwrap().active.contains(&name_of(token));
         Json(
             json!({"active":active,"sub":ALICE,"id":"c:alice","kind":"carbon","aud":"starter",
             "client_id":"starter","token_type":"access_token","exp":9_000_000_000i64}),
@@ -1300,11 +1505,11 @@ mod tests {
     async fn revoke(State(says): State<Arc<Mutex<Says>>>, Json(body): Json<Value>) -> Json<Value> {
         let token = body["token"].as_str().unwrap().to_owned();
         let mut says = says.lock().unwrap();
-        says.active.remove(&token.replace("sar_", "sat_"));
+        says.active.remove(&name_of(&token));
         *says.sent.entry(format!("revoked {token}")).or_default() += 1;
         Json(json!({}))
     }
-    fn key() -> String {
+    pub(crate) fn key() -> String {
         Uuid::new_v4().to_string()
     }
     /// Makes the access token look old, so that the next request renews it.
@@ -1404,7 +1609,7 @@ mod tests {
         assert!(asking.await.unwrap().unwrap().is_some());
         // But a session that really ended is gone.
         fake.change(|says| says.active.clear());
-        assert!(two.get(&id).await.unwrap().is_none());
+        assert!(two.get_live(&id).await.unwrap().is_none());
         assert!(one.session(&hash(&id)).await.unwrap().is_none());
     }
 
@@ -1690,156 +1895,42 @@ mod tests {
         }
     }
 
-    /// The former sign-ins, issued by the made-up Accounts and still valid there.
-    async fn moved(fake: &Fake) -> World {
-        let mut world = World::new().await;
-        for table in ["sessions", "states"] {
-            for record in world.sign_ins[table].as_object_mut().unwrap().values_mut() {
-                // Today's server does not say which Accounts an entry belongs to.
-                record.as_object_mut().unwrap().remove("accounts");
-                record["tokens"]["actor"] = json!({"uuid":ALICE,"id":"c:alice","kind":"carbon"});
-                if let Some(token) = record["tokens"]["access_token"].as_str() {
-                    fake.change(|says| {
-                        says.active.insert(token.to_owned());
-                    });
-                } else {
-                    record.as_object_mut().unwrap().remove("tokens");
-                }
-            }
-        }
-        // A CLI sign-in that was cut off in the middle.
-        let half =
-            AuthState::new(world.new.clone(), Sealer::new(KEY)).receipt_key("slt", "slt_half");
-        let receipt = world.sign_ins["logins"]["half"].take();
-        let logins = world.sign_ins["logins"].as_object_mut().unwrap();
-        logins.remove("half");
-        logins.insert(half.clone(), receipt);
-        for login in world.sign_ins["attempts"]
-            .as_object_mut()
-            .unwrap()
-            .values_mut()
-        {
-            *login = json!(half);
-        }
-        world.save().await;
-        let settings = world.settings_with(&[(crate::move_data::ACCOUNTS, &fake.url)]);
-        crate::move_data::move_all(&settings, &world.sealer, &world.objects, &world.new)
-            .await
-            .unwrap();
-        world
-    }
-
-    #[tokio::test]
-    async fn moved_sign_ins_go_on_as_if_nothing_had_happened() {
-        let fake = Fake::start().await;
-        let world = moved(&fake).await;
-        let auth = fake.copy(&world.new);
-        auth.load().await.unwrap();
-        // The same cookies, the same CLI.
-        for id in [former::COOKIE, former::CLI] {
-            let context = &world.sign_ins["sessions"][hash(id)]["tokens"]["context_id"];
-            assert_eq!(auth.status(Some(id)).await.unwrap()["context_id"], *context);
-        }
-        let contexts = auth
-            .contexts(Some(former::GROUP), Some(former::COOKIE))
-            .await
-            .unwrap();
-        assert_eq!(contexts["contexts"].as_array().unwrap().len(), 1);
-        assert_eq!(contexts["contexts"][0]["selected"], true);
-        assert_eq!(
-            auth.browser_group(Some(former::GROUP), None).await.unwrap(),
-            former::GROUP
-        );
-        // A moved session is renewed like any other.
-        age(&auth, former::COOKIE).await;
-        assert!(auth.get(former::COOKIE).await.unwrap().is_some());
-        assert_eq!(fake.count("sar_"), 1);
-        assert_eq!(auth.get("lost").await.err().unwrap(), LOST);
-        assert!(auth.get("expired").await.unwrap().is_none());
-        // Half-finished sign-ins: one can still be finished, one was, and one is uncertain.
-        let id = auth
-            .browser_login(Some("sac_new"), "started", former::GROUP)
-            .await
-            .unwrap();
-        assert!(auth.get(&id).await.unwrap().is_some());
-        assert_eq!(
-            auth.browser_login(None, "nonce", former::GROUP)
-                .await
-                .unwrap(),
-            former::COOKIE
-        );
-        assert!(auth.browser_attempt("late", former::GROUP).await.is_err());
-        let cli = "0b8f3f0e-51a5-4d0e-9d5c-0d8a7f1f3a09";
-        let error = auth.login("slt_half", Some(cli), None).await.unwrap_err();
-        assert!(error.contains("incomplete"), "{error}");
-        let error = auth.login("slt_other", Some(cli), None).await.unwrap_err();
-        assert!(error.contains("a different token"), "{error}");
-        assert_eq!(fake.count("slt_"), 0);
-        assert!(auth.remove(former::COOKIE).await.unwrap());
-        assert!(auth.get(former::COOKIE).await.unwrap().is_none());
-    }
-
     #[tokio::test]
     async fn with_another_key_everybody_is_signed_out_and_nothing_breaks() {
         let fake = Fake::start().await;
-        let world = moved(&fake).await;
-        let rows = "SELECT count(*) FROM auth_sessions";
-        let before: i64 = sqlx::query_scalar(rows)
-            .fetch_one(&world.new)
-            .await
-            .unwrap();
+        let (real, other) = fake.copies().await;
         let practice = AuthState {
             sealer: Sealer::new([9; 32]),
-            ..fake.copy(&world.new)
+            ..other
         };
-        practice.load().await.unwrap();
-        for id in [former::COOKIE, former::CLI, "lost", "expired"] {
-            assert_eq!(
-                practice.status(Some(id)).await.unwrap(),
-                json!({"authenticated":false})
-            );
-            assert!(!practice.remove(id).await.unwrap());
-        }
-        let contexts = practice
-            .contexts(Some(former::GROUP), Some(former::COOKIE))
+        let (nonce, group) = real
+            .begin_browser_login(None, "carbon", "/".into(), false)
             .await
             .unwrap();
-        assert_eq!(contexts, json!({"contexts":[]}));
-        assert!(
-            practice
-                .select(Some(former::GROUP), "context")
-                .await
-                .is_err()
+        let cookie = real
+            .login("slt_a", Some(&key()), Some(&group))
+            .await
+            .unwrap();
+        fake.change(|says| says.sent.clear());
+        practice.load().await.unwrap();
+        assert_eq!(
+            practice.status(Some(&cookie)).await.unwrap(),
+            json!({"authenticated":false})
         );
-        assert!(
-            practice
-                .browser_attempt("started", former::GROUP)
-                .await
-                .is_err()
-        );
-        assert!(
-            practice
-                .browser_login(Some("sac_a"), "started", former::GROUP)
-                .await
-                .is_err()
-        );
+        assert!(!practice.remove(&cookie).await.unwrap());
+        let contexts = practice.contexts(Some(&group), Some(&cookie)).await;
+        assert_eq!(contexts.unwrap(), json!({"contexts":[]}));
+        let context = real.get(&cookie).await.unwrap().unwrap().context_id;
+        assert!(practice.select(Some(&group), &context).await.is_err());
+        assert!(practice.browser_attempt(&nonce, &group).await.is_err());
+        let login = practice.browser_login(Some("sac_a"), &nonce, &group);
+        assert!(login.await.is_err());
         // Nobody's token was sent anywhere, and the records wait for the right key.
         assert!(fake.says.lock().unwrap().sent.is_empty());
-        let after: i64 = sqlx::query_scalar(rows)
-            .fetch_one(&world.new)
-            .await
-            .unwrap();
-        assert_eq!(before, after);
         // A new sign-in works there.
         let id = practice.login("slt_new", Some(&key()), None).await.unwrap();
         assert!(practice.get(&id).await.unwrap().is_some());
-        assert!(
-            fake.copy(&world.new)
-                .get(former::COOKIE)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(real.get(&cookie).await.unwrap().is_some());
     }
 
     #[test]

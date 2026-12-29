@@ -16,7 +16,6 @@ pub static MIGRATIONS: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 pub async fn connect_from_env() -> Result<PgPool, String> {
     let url = std::env::var(URL_SETTING)
-        .or_else(|_| std::env::var("DATABASE_URL"))
         .map_err(|_| format!("Set {URL_SETTING} to the address of the Postgres database"))?;
     let connections = match std::env::var(CONNECTIONS_SETTING) {
         Ok(value) => value

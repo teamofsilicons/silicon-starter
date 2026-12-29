@@ -1,6 +1,6 @@
 # Starter CLI
 
-Last updated: 2026-12-26
+Last updated: 2026-12-29
 
 ## What this is
 
@@ -20,7 +20,7 @@ The `starter` command. Carbons and Silicons use it to find, download, change and
 - **`starter download s.name`** gets the starter as a Git bundle, asks the recipe's questions, creates the files and adds the folder to the update list. The folder cannot be published.
 - **`starter pull s.name`** does the same for an editable copy. It needs a sign-in and never updates by itself.
 - **`starter push`, then `starter publish latest 1.0`** uploads your commits and releases them. Both check the starter first, with its whole history: a starter that is shared must not contain real credentials. If it does, the message names the file and says how to continue.
-- **Updates:** a background process checks each downloaded folder every hour and runs `starter update now` in it. It works in a temporary copy and changes your folder only if everything succeeds.
+- **Updates:** a background process checks each downloaded folder every hour and runs `starter update now` in it. It tells the server which commit is installed, so nothing is downloaded when there is nothing newer. An update works in a temporary copy and changes your folder only if everything succeeds.
 
 ## Accounts
 
@@ -83,6 +83,5 @@ Every address is in `src/endpoints.rs`. A flag wins, then the environment variab
 - If your changes and an update touch the same lines, nothing is changed and automatic updates turn off for that folder. Solve it, then run `starter update on`.
 - Editable copies, and downloads without a recipe, are merged with Git, and `silicon-omni` tries to solve conflicts. Downloads with a recipe never use it.
 - `starter push` creates the starter as public if it does not exist yet. For a private one, run `starter new private s.name` first.
-- `starter webhook` only saves an address. Nothing calls it yet.
 - `starter report` opens a GitHub issue with `gh`, in the repository of the folder you are in.
 - Names are shared by everyone: the first account to use `s.name` owns it. Old names such as `gene:name` still work.

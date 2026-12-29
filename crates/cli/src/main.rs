@@ -173,12 +173,6 @@ enum Command {
         #[arg(long, hide = true)]
         background: bool,
     },
-    Webhook {
-        url: String,
-        #[arg(long)]
-        secret: Option<String>,
-    },
-    Unhook,
     List,
 }
 #[derive(Subcommand)]
@@ -229,8 +223,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             | Command::Revert { .. }
             | Command::Report { .. }
             | Command::Daemon { .. }
-            | Command::Webhook { .. }
-            | Command::Unhook
             | Command::Context {
                 command: ContextCommand::Show
             }
@@ -329,13 +321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     blocks::history(&api, &id).await?;
                 } else {
                     let b = local::load_binding(".")?;
-                    request(
-                        &api,
-                        &format!("/api/v1/starters/{}/versions", b.id),
-                        Method::GET,
-                        None,
-                    )
-                    .await?
+                    print_list(&api, &format!("/v1/starters/{}/versions", b.id)).await?
                 }
             } else if selector.as_deref().is_some_and(blocks::is_block) {
                 blocks::publish(
@@ -360,13 +346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "commit" => println!("{}", local::commit_history(local::repo_root()?, 100)?),
             "publish" => {
                 let b = local::load_binding(".")?;
-                request(
-                    &api,
-                    &format!("/api/v1/starters/{}/versions", b.id),
-                    Method::GET,
-                    None,
-                )
-                .await?
+                print_list(&api, &format!("/v1/starters/{}/versions", b.id)).await?
             }
             id if blocks::is_block(id) => blocks::history(&api, id).await?,
             x => {
@@ -376,54 +356,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
         },
-        Command::Search { q } => {
-            request(
-                &api,
-                &format!("/api/v1/search?q={}", encode(&q)),
-                Method::GET,
-                None,
-            )
-            .await?
-        }
+        Command::Search { q } => print_list(&api, &format!("/v1/search?q={}", encode(&q))).await?,
         Command::Show { id } => {
             if blocks::is_block(&id) {
                 silicon_starter_core::blocks::parse_id(&id)?;
-                request(&api, &format!("/api/v1/blocks/{id}"), Method::GET, None).await?
+                request(&api, &format!("/v1/blocks/{id}"), Method::GET, None).await?
             } else {
-                request(&api, &format!("/api/v1/starters/{id}"), Method::GET, None).await?
+                request(&api, &format!("/v1/starters/{id}"), Method::GET, None).await?
             }
         }
         Command::Star { id } => {
-            authed_request(
-                &api,
-                &format!("/api/v1/starters/{id}/star"),
-                Method::POST,
-                None,
-            )
-            .await?
+            authed_request(&api, &format!("/v1/starters/{id}/star"), Method::POST, None).await?
         }
         Command::Fork { id } => {
-            authed_request(
-                &api,
-                &format!("/api/v1/starters/{id}/fork"),
-                Method::POST,
-                None,
-            )
-            .await?
+            authed_request(&api, &format!("/v1/starters/{id}/fork"), Method::POST, None).await?
         }
         Command::Discussions { id } => {
-            request(
-                &api,
-                &format!("/api/v1/starters/{id}/discussions"),
-                Method::GET,
-                None,
-            )
-            .await?
+            print_list(&api, &format!("/v1/starters/{id}/discussions")).await?
         }
         Command::Discuss { id, body, parent } => {
             authed_request(
                 &api,
-                &format!("/api/v1/starters/{id}/discussions"),
+                &format!("/v1/starters/{id}/discussions"),
                 Method::POST,
                 Some(json!({"body":body,"parent_id":parent})),
             )
@@ -431,9 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Report { body, pr } => report(&body, pr.as_deref())?,
         Command::Daemon { once, background } => daemon(&api, once, background).await?,
-        Command::Webhook { url, secret } => webhook(&url, secret.as_deref())?,
-        Command::Unhook => unhook()?,
-        Command::List => request(&api, "/api/v1/starters", Method::GET, None).await?,
+        Command::List => print_list(&api, "/v1/starters").await?,
     }
     Ok(())
 }
@@ -509,7 +461,7 @@ async fn new_starter(api: &str, v: &str, id: &str) -> Result<(), Box<dyn std::er
     validate_silicon_yaml(&fs::read_to_string("silicon.yaml")?).map_err(|e| e.to_string())?;
     let value = authed_request_value(
         api,
-        "/api/v1/starters",
+        "/v1/starters",
         Method::POST,
         Some(json!({"id":id,"name":id,"description":"","visibility":v,"yaml":SEED_YAML})),
     )
@@ -564,7 +516,7 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     let body = json!({"commit":commit,"bundle_base64":B64.encode(fs::read(&path)?),"yaml":yaml,"message":"local main"});
     let result = context
         .request(
-            &format!("/api/v1/starters/{}/push", b.id),
+            &format!("/v1/starters/{}/push", b.id),
             Method::POST,
             Some(body.clone()),
             None,
@@ -575,12 +527,12 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     match result {
         Ok(v) => println!("{v}"),
         Err(e) if e.to_string().contains("404") => {
-            context.request("/api/v1/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
+            context.request("/v1/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
             println!(
                 "{}",
                 context
                     .request(
-                        &format!("/api/v1/starters/{}/push", b.id),
+                        &format!("/v1/starters/{}/push", b.id),
                         Method::POST,
                         Some(body),
                         None,
@@ -668,15 +620,17 @@ async fn pull(
     } else {
         session::current()?.clone()
     };
-    let archive = context
-        .request(
-            &format!("/api/v1/starters/{id}/archive{query}"),
-            Method::GET,
-            None,
-            None,
-            !download,
-        )
-        .await?;
+    // An update tells the server what is installed; most of the time there is nothing newer.
+    let known = (existing && download && reference.is_none())
+        .then(|| installed_commit(&target))
+        .flatten();
+    let path = format!("/v1/starters/{id}/archive{query}");
+    let Some(archive) = context
+        .get_newer(&path, !download, known.as_deref())
+        .await?
+    else {
+        return already_up_to_date(&target, id, &known.unwrap_or_default());
+    };
     let canonical_id = response_starter_id(&archive, id)?;
     let temp = templates::Temporary::new("archive.bundle");
     fs::write(
@@ -812,6 +766,37 @@ fn response_starter_id(
     Ok(canonical)
 }
 
+/// The commit an installed starter came from.
+fn installed_commit(target: &Path) -> Option<String> {
+    let commit = if templates::exists(target) {
+        silicon_starter_core::seed::load_state(target)
+            .ok()??
+            .revision
+    } else {
+        local::head(target).ok()?
+    };
+    local::is_hex_commit(&commit).then_some(commit)
+}
+/// Ends an update like any other, without having downloaded what is installed already.
+fn already_up_to_date(
+    target: &Path,
+    id: &str,
+    commit: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let target = target.canonicalize()?;
+    let mut binding = local::load_binding(&target)?;
+    local::ensure_main(&target)?;
+    if binding.mode == Mode::Development {
+        return Err(
+            "this is a developer checkout; use --dir to create a separate, unpushable download"
+                .into(),
+        );
+    }
+    binding.pinned = None;
+    local::save_binding(&target, &binding)?;
+    println!("{id} is already up to date at {commit}");
+    Ok(())
+}
 fn pause_updates(target: &Path, binding: &Binding) -> Result<(), Box<dyn std::error::Error>> {
     local::register_checkout(target, binding, false)?;
     Ok(())
@@ -1019,30 +1004,19 @@ fn merge_transaction(
 }
 
 fn resolve_with_omni(stage: &Path, merge_error: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let sibling = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.parent()?
-                .parent()?
-                .parent()?
-                .parent()
-                .map(Path::to_path_buf)
-        })
-        .map(|p| p.join("silicon-omni/target/release/silicon-omni"));
     let binary = [
         std::env::var_os("SILICON_OMNI").map(PathBuf::from),
         Some(PathBuf::from("silicon-omni")),
         Some(PathBuf::from("so")),
-        sibling,
-        Some(PathBuf::from("../silicon-omni/target/release/silicon-omni")),
-        Some(PathBuf::from("../silicon-omni/target/debug/silicon-omni")),
     ]
     .into_iter()
     .flatten()
     .find(|candidate| {
         candidate.components().count() > 1 || Process::new(candidate).arg("--help").output().is_ok()
     })
-    .ok_or("merge conflict needs silicon-omni, but no silicon-omni executable was found")?;
+    .ok_or_else(|| {
+        format!("the update conflicts with your changes, and there is no silicon-omni to solve it. Git reported: {merge_error}")
+    })?;
     let binary = if binary.components().count() > 1 {
         binary
             .canonicalize()
@@ -1217,37 +1191,6 @@ fn report(body: &str, pr: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     print!("{}", String::from_utf8_lossy(&out.stdout));
     Ok(())
 }
-fn webhook(url: &str, secret: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1")) {
-        return Err("webhook URL must use https (or localhost for development)".into());
-    }
-    let path = webhook_path();
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(
-        path,
-        serde_json::to_vec(&json!({"url":url,"secret":secret}))?,
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(webhook_path(), fs::Permissions::from_mode(0o600))?;
-    }
-    println!("webhook configured for the daemon");
-    Ok(())
-}
-fn unhook() -> Result<(), Box<dyn std::error::Error>> {
-    let path = webhook_path();
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    println!("webhook removed");
-    Ok(())
-}
-fn webhook_path() -> PathBuf {
-    local::data_dir().join("webhook.json")
-}
 async fn authed_request_value(
     api: &str,
     p: &str,
@@ -1286,6 +1229,26 @@ async fn request(
     b: Option<Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", request_value(api, p, m, b).await?);
+    Ok(())
+}
+/// Prints a whole list, page by page read, as one array.
+async fn print_list(api: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut items = Vec::new();
+    let mut next = String::new();
+    loop {
+        let sign = if path.contains('?') { '&' } else { '?' };
+        let page = format!("{path}{sign}limit=100{next}");
+        let mut page = request_value(api, &page, Method::GET, None).await?;
+        match page["items"].as_array_mut() {
+            Some(more) => items.append(more),
+            None => return Err("the answer is not a list".into()),
+        }
+        match page["next"].as_str() {
+            Some(cursor) => next = format!("&cursor={}", encode(cursor)),
+            None => break,
+        }
+    }
+    println!("{}", Value::Array(items));
     Ok(())
 }
 fn run_git(a: &[&str]) -> Result<String, Box<dyn std::error::Error>> {

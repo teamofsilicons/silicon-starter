@@ -67,7 +67,7 @@ impl Sealer {
 pub fn auth_binding(table: &str, key: &str) -> Vec<u8> {
     serde_json::to_vec(&("starter-auth-v1", table, key)).expect("text encodes")
 }
-/// The binding of a publication record. Values from the former SQLite file open with it unchanged.
+/// The binding of a publication record.
 pub fn feature_binding(namespace: &str, kind: &str, id: &str) -> Vec<u8> {
     serde_json::to_vec(&("starter-feature-v1", namespace, kind, id)).expect("text encodes")
 }
