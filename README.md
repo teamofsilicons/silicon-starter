@@ -97,7 +97,7 @@ See the [guide for authors](starter_template/GUIDE.md) and the [variable catalog
 
 ## Tests
 
-[These tests](.github/workflows/check.yml) run on GitHub. For now they start only by hand: open Actions, choose "Check Starter", then "Run workflow", or use `gh workflow run check.yml --ref <branch>`. They need no secrets and never call the live API.
+[These tests](.github/workflows/check.yml) run on GitHub for every pull request and every push to `staging`. They need no secrets and never call the live API. [`pod.yml`](.github/workflows/pod.yml) also tests the finished image of the backend.
 
 | Job | What it checks |
 | --- | --- |

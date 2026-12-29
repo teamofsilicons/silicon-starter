@@ -36,7 +36,7 @@ npm run build
 
 `npm test` needs Node 22.6 or newer.
 
-The tests on GitHub run the last three, with an API address that does not answer. The build has to pass then too, so that it never depends on the live API. For now, these tests start [only by hand](../README.md#tests).
+The tests on GitHub run the last three, with an API address that does not answer. The build has to pass then too, so that it never depends on the live API. See [all tests](../README.md#tests).
 
 ## Settings and addresses
 
