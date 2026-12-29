@@ -1,0 +1,73 @@
+name: Build the starter command
+# Builds the command for nine kinds of computer and packs one Silicon Apps archive for each. It publishes nothing:
+# deploy/apps/README.md says how a person does that with the files kept here.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: 1.98.1
+  APPS_TELEMETRY: '0'
+jobs:
+  build:
+    name: Build all nine
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools for the other systems
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          brew install --quiet zig llvm lld
+          cargo install --locked --quiet cargo-zigbuild@0.25.1 cargo-xwin
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+      - name: Build and pack
+        run: bash scripts/build-cli-release.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: starter-release
+          path: target/cli-release/
+          if-no-files-found: error
+  # What Silicon Apps asks of a program, on each kind of computer that can run it.
+  try:
+    name: Try it on ${{ matrix.target }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: macos-aarch64, runner: macos-15 }
+          - { target: macos-x86_64, runner: macos-15-intel }
+          - { target: linux-x86_64, runner: ubuntu-24.04 }
+          - { target: linux-i686, runner: ubuntu-24.04 }
+          - { target: linux-aarch64, runner: ubuntu-24.04-arm }
+          - { target: windows-x86_64, runner: windows-2025 }
+          - { target: windows-i686, runner: windows-2025 }
+          - { target: windows-aarch64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: starter-release
+      - run: |
+          mkdir try home && tar -xzf starter-apps-*-${{ matrix.target }}.tar.gz -C try
+          export SILICON_HOME="$PWD/home"
+          program=$(ls try/bin/starter*)
+          "$program" --version
+          "$program" --help > help.txt && test -s help.txt
+          "$program" accounts --json
+          "$program" login status --json
