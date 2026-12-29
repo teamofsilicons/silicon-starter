@@ -5,7 +5,6 @@ use crate::{
     block_records::{self, NewVersion},
     catalog,
     db::test_pool,
-    namespaces,
     objects::{Kind, Objects, Stored},
     seal::Sealer,
 };
@@ -88,7 +87,7 @@ pub(crate) async fn downloads(s: &AppState, id: &str) -> u64 {
         .downloads
 }
 
-/// Saves a snapshot of the former server, as `move-data` would.
+/// Saves records as the former server wrote them, some with less than today's.
 pub(crate) async fn keep(s: &AppState, snapshot: Value) {
     fn part<T: for<'a> Deserialize<'a>>(snapshot: &Value, name: &str) -> HashMap<String, T> {
         serde_json::from_value(snapshot.get(name).cloned().unwrap_or(json!({}))).unwrap()
@@ -105,7 +104,6 @@ pub(crate) async fn keep(s: &AppState, snapshot: Value) {
         content_base64: String,
         search_text: String,
     }
-    let snapshot = namespaces::migrate(snapshot).unwrap();
     for starter in part::<Starter>(&snapshot, "starters").values() {
         assert!(catalog::create(&s.db, starter).await.unwrap());
     }

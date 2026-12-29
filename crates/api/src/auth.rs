@@ -169,9 +169,7 @@ impl AuthState {
             .clone())
     }
     pub async fn load(&self) -> Result<(), String> {
-        if std::env::var_os("STARTER_ACCOUNTS_APP_SECRET").is_some()
-            || std::env::var_os("ACCOUNTS_APP_SECRET").is_some()
-        {
+        if std::env::var_os("STARTER_ACCOUNTS_APP_SECRET").is_some() {
             self.accounts().await?;
         }
         // On purpose for a practice copy: with another key nobody is signed in, but the records stay.
@@ -1165,10 +1163,7 @@ pub(crate) fn valid_account_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        db::test_pool,
-        move_data::former::{self, World},
-    };
+    use crate::{db::test_pool, testing::ALICE};
     use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
     use sqlx::postgres::PgPoolOptions;
     use std::{
@@ -1176,8 +1171,7 @@ mod tests {
         sync::Mutex,
     };
 
-    const KEY: [u8; 32] = former::KEY;
-    const ALICE: &str = former::ALICE;
+    const KEY: [u8; 32] = [7; 32];
 
     /// Silicon Accounts for these tests. It accepts every one-use secret once, and an access token
     /// only until its refresh token was used.
@@ -1690,156 +1684,42 @@ mod tests {
         }
     }
 
-    /// The former sign-ins, issued by the made-up Accounts and still valid there.
-    async fn moved(fake: &Fake) -> World {
-        let mut world = World::new().await;
-        for table in ["sessions", "states"] {
-            for record in world.sign_ins[table].as_object_mut().unwrap().values_mut() {
-                // Today's server does not say which Accounts an entry belongs to.
-                record.as_object_mut().unwrap().remove("accounts");
-                record["tokens"]["actor"] = json!({"uuid":ALICE,"id":"c:alice","kind":"carbon"});
-                if let Some(token) = record["tokens"]["access_token"].as_str() {
-                    fake.change(|says| {
-                        says.active.insert(token.to_owned());
-                    });
-                } else {
-                    record.as_object_mut().unwrap().remove("tokens");
-                }
-            }
-        }
-        // A CLI sign-in that was cut off in the middle.
-        let half =
-            AuthState::new(world.new.clone(), Sealer::new(KEY)).receipt_key("slt", "slt_half");
-        let receipt = world.sign_ins["logins"]["half"].take();
-        let logins = world.sign_ins["logins"].as_object_mut().unwrap();
-        logins.remove("half");
-        logins.insert(half.clone(), receipt);
-        for login in world.sign_ins["attempts"]
-            .as_object_mut()
-            .unwrap()
-            .values_mut()
-        {
-            *login = json!(half);
-        }
-        world.save().await;
-        let settings = world.settings_with(&[(crate::move_data::ACCOUNTS, &fake.url)]);
-        crate::move_data::move_all(&settings, &world.sealer, &world.objects, &world.new)
-            .await
-            .unwrap();
-        world
-    }
-
-    #[tokio::test]
-    async fn moved_sign_ins_go_on_as_if_nothing_had_happened() {
-        let fake = Fake::start().await;
-        let world = moved(&fake).await;
-        let auth = fake.copy(&world.new);
-        auth.load().await.unwrap();
-        // The same cookies, the same CLI.
-        for id in [former::COOKIE, former::CLI] {
-            let context = &world.sign_ins["sessions"][hash(id)]["tokens"]["context_id"];
-            assert_eq!(auth.status(Some(id)).await.unwrap()["context_id"], *context);
-        }
-        let contexts = auth
-            .contexts(Some(former::GROUP), Some(former::COOKIE))
-            .await
-            .unwrap();
-        assert_eq!(contexts["contexts"].as_array().unwrap().len(), 1);
-        assert_eq!(contexts["contexts"][0]["selected"], true);
-        assert_eq!(
-            auth.browser_group(Some(former::GROUP), None).await.unwrap(),
-            former::GROUP
-        );
-        // A moved session is renewed like any other.
-        age(&auth, former::COOKIE).await;
-        assert!(auth.get(former::COOKIE).await.unwrap().is_some());
-        assert_eq!(fake.count("sar_"), 1);
-        assert_eq!(auth.get("lost").await.err().unwrap(), LOST);
-        assert!(auth.get("expired").await.unwrap().is_none());
-        // Half-finished sign-ins: one can still be finished, one was, and one is uncertain.
-        let id = auth
-            .browser_login(Some("sac_new"), "started", former::GROUP)
-            .await
-            .unwrap();
-        assert!(auth.get(&id).await.unwrap().is_some());
-        assert_eq!(
-            auth.browser_login(None, "nonce", former::GROUP)
-                .await
-                .unwrap(),
-            former::COOKIE
-        );
-        assert!(auth.browser_attempt("late", former::GROUP).await.is_err());
-        let cli = "0b8f3f0e-51a5-4d0e-9d5c-0d8a7f1f3a09";
-        let error = auth.login("slt_half", Some(cli), None).await.unwrap_err();
-        assert!(error.contains("incomplete"), "{error}");
-        let error = auth.login("slt_other", Some(cli), None).await.unwrap_err();
-        assert!(error.contains("a different token"), "{error}");
-        assert_eq!(fake.count("slt_"), 0);
-        assert!(auth.remove(former::COOKIE).await.unwrap());
-        assert!(auth.get(former::COOKIE).await.unwrap().is_none());
-    }
-
     #[tokio::test]
     async fn with_another_key_everybody_is_signed_out_and_nothing_breaks() {
         let fake = Fake::start().await;
-        let world = moved(&fake).await;
-        let rows = "SELECT count(*) FROM auth_sessions";
-        let before: i64 = sqlx::query_scalar(rows)
-            .fetch_one(&world.new)
-            .await
-            .unwrap();
+        let (real, other) = fake.copies().await;
         let practice = AuthState {
             sealer: Sealer::new([9; 32]),
-            ..fake.copy(&world.new)
+            ..other
         };
-        practice.load().await.unwrap();
-        for id in [former::COOKIE, former::CLI, "lost", "expired"] {
-            assert_eq!(
-                practice.status(Some(id)).await.unwrap(),
-                json!({"authenticated":false})
-            );
-            assert!(!practice.remove(id).await.unwrap());
-        }
-        let contexts = practice
-            .contexts(Some(former::GROUP), Some(former::COOKIE))
+        let (nonce, group) = real
+            .begin_browser_login(None, "carbon", "/".into(), false)
             .await
             .unwrap();
-        assert_eq!(contexts, json!({"contexts":[]}));
-        assert!(
-            practice
-                .select(Some(former::GROUP), "context")
-                .await
-                .is_err()
+        let cookie = real
+            .login("slt_a", Some(&key()), Some(&group))
+            .await
+            .unwrap();
+        fake.change(|says| says.sent.clear());
+        practice.load().await.unwrap();
+        assert_eq!(
+            practice.status(Some(&cookie)).await.unwrap(),
+            json!({"authenticated":false})
         );
-        assert!(
-            practice
-                .browser_attempt("started", former::GROUP)
-                .await
-                .is_err()
-        );
-        assert!(
-            practice
-                .browser_login(Some("sac_a"), "started", former::GROUP)
-                .await
-                .is_err()
-        );
+        assert!(!practice.remove(&cookie).await.unwrap());
+        let contexts = practice.contexts(Some(&group), Some(&cookie)).await;
+        assert_eq!(contexts.unwrap(), json!({"contexts":[]}));
+        let context = real.get(&cookie).await.unwrap().unwrap().context_id;
+        assert!(practice.select(Some(&group), &context).await.is_err());
+        assert!(practice.browser_attempt(&nonce, &group).await.is_err());
+        let login = practice.browser_login(Some("sac_a"), &nonce, &group);
+        assert!(login.await.is_err());
         // Nobody's token was sent anywhere, and the records wait for the right key.
         assert!(fake.says.lock().unwrap().sent.is_empty());
-        let after: i64 = sqlx::query_scalar(rows)
-            .fetch_one(&world.new)
-            .await
-            .unwrap();
-        assert_eq!(before, after);
         // A new sign-in works there.
         let id = practice.login("slt_new", Some(&key()), None).await.unwrap();
         assert!(practice.get(&id).await.unwrap().is_some());
-        assert!(
-            fake.copy(&world.new)
-                .get(former::COOKIE)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(real.get(&cookie).await.unwrap().is_some());
     }
 
     #[test]

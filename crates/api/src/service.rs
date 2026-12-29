@@ -40,9 +40,6 @@ pub async fn run(bind: &str) -> Result<(), String> {
     endpoints::accounts_backend()?;
     endpoints::briefcase_backend()?;
     auth::validate_app_id(&app_id())?;
-    if let Ok(id) = std::env::var("BRIEFCASE_APP_ID") {
-        auth::validate_app_id(&id)?;
-    }
     let sealer = Sealer::from_env()?;
     let objects = Objects::from_env().await?;
     let listener = TcpListener::bind(bind)
@@ -55,7 +52,7 @@ pub async fn run(bind: &str) -> Result<(), String> {
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "started");
     serve(listener, state, stop_signal()?, NOTICE, LAST_MOMENT).await
 }
-/// Checks the tables, which only `migrate` makes, and tells `move-data` that its time is over.
+/// Checks the tables, which only `migrate` makes.
 async fn start_serving(db: &sqlx::PgPool) -> Result<(), String> {
     let silent = |_| "The database does not answer".to_owned();
     let known: Option<String> = sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations')::text")
@@ -76,10 +73,6 @@ async fn start_serving(db: &sqlx::PgPool) -> Result<(), String> {
     {
         return Err("The database has no tables for this version; run `migrate` first".into());
     }
-    sqlx::query("UPDATE data_move SET served_since = now() WHERE served_since IS NULL")
-        .execute(db)
-        .await
-        .map_err(silent)?;
     Ok(())
 }
 
@@ -184,14 +177,8 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn it_starts_only_with_its_tables_and_remembers_the_first_time() {
+    async fn it_starts_only_with_its_tables() {
         let db = db::test_pool().await;
-        let served = async || {
-            sqlx::query_scalar::<_, Option<String>>("SELECT served_since::text FROM data_move")
-                .fetch_one(&db)
-                .await
-                .unwrap()
-        };
         let last = "SELECT max(version) FROM _sqlx_migrations";
         let last: i64 = sqlx::query_scalar(last).fetch_one(&db).await.unwrap();
         let rename = async |from: i64, to: i64| {
@@ -205,13 +192,8 @@ mod tests {
         // The newest step is missing. A later one, of a newer version, does not make up for it.
         rename(last, last + 1).await;
         assert!(start_serving(&db).await.unwrap_err().contains("migrate"));
-        assert_eq!(served().await, None);
         rename(last + 1, last).await;
         start_serving(&db).await.unwrap();
-        let first = served().await;
-        assert!(first.is_some());
-        start_serving(&db).await.unwrap();
-        assert_eq!(served().await, first);
 
         sqlx::query("DROP TABLE _sqlx_migrations")
             .execute(&db)

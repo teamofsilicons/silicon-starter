@@ -630,3 +630,177 @@ async fn long_answers_are_compressed_for_those_who_can_read_them() {
         assert_eq!(encoding.is_some_and(|e| e == "gzip"), packed, "{path}");
     }
 }
+
+#[tokio::test]
+async fn legacy_starter_routes_keep_content_history_and_privacy() {
+    let state = state().await;
+    let now = Utc::now();
+    let old = "alice.udd";
+    let starter = Starter {
+        id: "s.udd".into(),
+        name: "s.udd".into(),
+        description: "fixture".into(),
+        owner: "c:alice".into(),
+        owner_uuid: Uuid::new_v4().to_string(),
+        visibility: Visibility::Public,
+        version: "1.0".into(),
+        downloads: 7,
+        stars: 3,
+        updated_at: now,
+        tags: vec![],
+        yaml: silicon_starter_core::SEED_YAML.into(),
+    };
+    let commit = "a".repeat(40);
+    crate::testing::keep(&state, json!({
+        "starters":{"s.udd":starter},
+        "starter_aliases":{old:"s.udd"},
+        "versions":{"s.udd":[{"version":"1.0","commit":commit,"notes":"release","published_at":now}]},
+        "bundles":{"s.udd":BASE64.encode(b"original bundle")},
+        "bundle_commits":{"s.udd":commit},
+        "discussions":{"s.udd":[{"id":"discussion","starter_id":"s.udd","parent_id":null,"author":"c:alice","body":"hello","created_at":now}]}
+    })).await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::from([("ref".into(), "missing-release".into())]))
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(downloads(&state, "s.udd").await, 7);
+    }
+    // Only the commit is left, as in some old records.
+    let bundle = catalog::bundle(&state.db, "s.udd").await.unwrap();
+    sql(
+        &state,
+        "UPDATE starter_bundles SET sha256 = NULL, size = NULL",
+    )
+    .await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(downloads(&state, "s.udd").await, 7);
+    }
+    let file = bundle.file.unwrap();
+    sqlx::query("UPDATE starter_bundles SET sha256 = $1, size = $2")
+        .bind(file.sha256)
+        .bind(file.size)
+        .execute(&state.db)
+        .await
+        .unwrap();
+    for id in [old, "s.udd"] {
+        let Json(starter) = show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(starter.id, "s.udd");
+        assert_eq!(starter.stars, 3);
+        let Json(history) = versions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(history[0].notes, "release");
+        let Json(threads) = discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(threads[0].starter_id, "s.udd");
+        let answer = archive(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(id.into()),
+            Query(HashMap::new()),
+        )
+        .await
+        .unwrap();
+        let download = body(answer).await;
+        assert_eq!(download["id"], "s.udd");
+        assert_eq!(download["bundle_base64"], BASE64.encode(b"original bundle"));
+    }
+    assert_eq!(downloads(&state, "s.udd").await, 9);
+    sql(&state, "UPDATE starters SET visibility = 'private'").await;
+    for id in [old, "s.udd"] {
+        assert_eq!(
+            show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            archive(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        let Json(threads) = discussions(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert!(threads.is_empty());
+    }
+    assert_eq!(downloads(&state, "s.udd").await, 9);
+}
+
+#[tokio::test]
+async fn legacy_block_routes_share_payload_downloads_and_privacy() {
+    let state = state().await;
+    let now = Utc::now();
+    let text = "# Original gene";
+    let version = silicon_starter_core::blocks::content_hash(text.as_bytes());
+    crate::testing::keep(&state, json!({"blocks":{"g.docker":{
+        "block":{"id":"g.docker","kind":"gene","name":"Docker","description":"fixture","owner":"c:alice","owner_uuid":Uuid::new_v4(),"visibility":"public","version":version,"downloads":4,"updated_at":now},
+        "versions":[{"version":version,"published_at":now,"content_base64":BASE64.encode(text),"search_text":text,"embedding":null,"briefcase_entry":null}]
+    }}})).await;
+    for id in ["gene:docker", "g.docker"] {
+        let Json(block) = blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+            .await
+            .unwrap();
+        assert_eq!(block.id, "g.docker");
+        let Json(download) = blocks::download(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path(format!("{id}@{version}")),
+            Query(HashMap::new()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(download["id"], "g.docker");
+        assert_eq!(download["text"], text);
+    }
+    let block = block_records::find(&state.db, "g.docker").await.unwrap();
+    assert_eq!(block.unwrap().downloads, 6);
+    sql(&state, "UPDATE blocks SET visibility = 'private'").await;
+    for id in ["gene:docker", "g.docker"] {
+        assert_eq!(
+            blocks::show(State(state.clone()), HeaderMap::new(), Path(id.into()))
+                .await
+                .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            blocks::download(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path(id.into()),
+                Query(HashMap::new())
+            )
+            .await
+            .unwrap_err(),
+            StatusCode::NOT_FOUND
+        );
+    }
+}

@@ -16,8 +16,8 @@ Each folder has a README that explains how its code works, how to run it and whe
 | [crates/cli](crates/cli/README.md) | The `starter` command |
 | [crates/core](crates/core/README.md) | The rules that the backend and the CLI share |
 | [frontend](frontend/README.md) | The website |
-| [deploy/ec2](deploy/ec2/README.md) | The server that runs the backend, and how to release to it |
-| [deploy/pods](deploy/pods/README.md) | The backend as several small copies side by side. Not live yet |
+| [deploy/ec2](deploy/ec2/README.md) | The server from before the cluster. Not used any more |
+| [deploy/pods](deploy/pods/README.md) | How the backend runs in the cluster, as several copies side by side, and how to test that |
 | [deploy/apps](deploy/apps/README.md) | Building and releasing the CLI |
 | [starter_template](starter_template/GUIDE.md) | A sample starter, and the guide for authors |
 

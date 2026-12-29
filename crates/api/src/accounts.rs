@@ -29,12 +29,9 @@ impl From<Error> for String {
 impl Accounts {
     pub async fn from_env() -> Result<Self, String> {
         let base_url = crate::endpoints::accounts_backend()?;
-        let app_id = std::env::var("STARTER_ACCOUNTS_APP_ID")
-            .or_else(|_| std::env::var("ACCOUNTS_APP_ID"))
-            .unwrap_or_else(|_| "starter".into());
+        let app_id = crate::app_id();
         crate::auth::validate_app_id(&app_id)?;
         let secret = std::env::var("STARTER_ACCOUNTS_APP_SECRET")
-            .or_else(|_| std::env::var("ACCOUNTS_APP_SECRET"))
             .map_err(|_| "STARTER_ACCOUNTS_APP_SECRET is not configured")?;
         if secret.is_empty() {
             return Err("STARTER_ACCOUNTS_APP_SECRET is empty".into());

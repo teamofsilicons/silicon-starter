@@ -1,4 +1,4 @@
-//! Durable account-bound publication through Briefcase 4 and Silicon Accounts.
+//! Durable account-bound publication through Briefcase and Silicon Accounts.
 //! A capability transfers private bytes; only a separately authorized commit
 //! and explicit public-link operation make the registry release publishable.
 use crate::{
@@ -243,7 +243,6 @@ pub(crate) async fn retain_block_intent(
 }
 fn provider_unconfigured() -> bool {
     std::env::var_os("STARTER_ACCOUNTS_APP_SECRET").is_none()
-        && std::env::var_os("ACCOUNTS_APP_SECRET").is_none()
 }
 pub(crate) async fn publish_block(
     s: &AppState,
@@ -377,7 +376,6 @@ async fn drive_upload(
         ));
     }
     if !row.linked {
-        provider.check_contract().await?;
         // Bind the selected account before the first provider mutation. Later
         // endpoint roots, refreshes and newly granted families must match it.
         let selected = feature.destination();
@@ -542,49 +540,6 @@ fn validate_status(value: &Value, operation: Uuid, expected: Option<Uuid>) -> Re
     }
     Ok(id)
 }
-/// Contract 4 brought the Silicon Accounts receiver. From there on the number of the whole contract
-/// says nothing about Starter's calls: Briefcase gives an operation a new revision whenever a caller
-/// could notice a change in it, so each operation that Starter calls is matched exactly.
-fn verify_contract(value: &Value) -> Result<()> {
-    let number = |part: &str| {
-        part.bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| part.parse::<u32>().ok())
-            .flatten()
-    };
-    let since_4 = value["contract_version"].as_str().is_some_and(|v| {
-        let parts: Option<Vec<_>> = v.split('.').map(number).collect();
-        parts.is_some_and(|parts| parts.len() == 3 && parts[0] >= 4)
-    });
-    if value["service"] != "silicon-briefcase" || value["selected_api_version"] != "v1" || !since_4
-    {
-        return Err(Error::unavailable(
-            "Briefcase requires the Silicon Accounts receiver rollout",
-        ));
-    }
-    let operations = value["operations"]
-        .as_array()
-        .ok_or_else(|| Error::unavailable("Briefcase omitted its operation contract"))?;
-    for (method, path, revision) in [
-        ("POST", "/obo/folders/create", "3.0.0"),
-        ("POST", "/obo/uploads/reserve", "3.0.0"),
-        ("POST", "/obo/uploads/status", "3.0.0"),
-        ("POST", "/obo/uploads/commit", "3.0.0"),
-        ("POST", "/obo/link-access", "3.0.0"),
-        ("PUT", "/obo/uploads/{upload_id}/content", "2.1.0"),
-    ] {
-        if !operations
-            .iter()
-            .any(|op| op["path"] == path && op["method"] == method && op["version"] == revision)
-        {
-            return Err(Error::unavailable(
-                "Briefcase has not activated delegated publication operations",
-            ));
-        }
-    }
-    Ok(())
-}
-
 const TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 struct Provider {
     http: Client,
@@ -600,16 +555,6 @@ impl Provider {
             http: http.clone(),
             base: base.trim_end_matches('/').into(),
         })
-    }
-    async fn check_contract(&self) -> Result<()> {
-        let response = self
-            .http
-            .get(format!("{}/api/version", self.base))
-            .timeout(TIME_LIMIT)
-            .send()
-            .await
-            .map_err(|_| Error::unavailable("Briefcase version check failed"))?;
-        verify_contract(&read_json(response).await?)
     }
     async fn json(
         &self,
@@ -695,94 +640,6 @@ async fn read_json(mut response: Response) -> Result<Value> {
 }
 
 #[cfg(test)]
-mod contract_tests {
-    use super::*;
-
-    // The publication operations as Briefcase 4.1.0 to 5.5.0 serve them, plus the
-    // retired telemetry relay it still lists for 4.0 clients.
-    fn served(contract: &str) -> Value {
-        json!({
-            "service": "silicon-briefcase",
-            "selected_api_version": "v1",
-            "supported_api_versions": ["v1"],
-            "contract_version": contract,
-            "build": contract,
-            "operations": [
-                {"id":"reserveDelegatedUpload","version":"3.0.0","method":"POST","path":"/obo/uploads/reserve"},
-                {"id":"commitDelegatedUpload","version":"3.0.0","method":"POST","path":"/obo/uploads/commit"},
-                {"id":"getDelegatedUploadStatus","version":"3.0.0","method":"POST","path":"/obo/uploads/status"},
-                {"id":"transferDelegatedUpload","version":"2.1.0","method":"PUT","path":"/obo/uploads/{upload_id}/content"},
-                {"id":"submitTelemetry","version":"1.0.0","method":"POST","path":"/telemetry"},
-                {"id":"createFolderOnBehalfOfMember","version":"3.0.0","method":"POST","path":"/obo/folders/create"},
-                {"id":"listEntriesOnBehalfOfMember","version":"3.1.0","method":"POST","path":"/obo/entries/list"},
-                {"id":"setLinkAccessOnBehalfOfMember","version":"3.0.0","method":"POST","path":"/obo/link-access"},
-            ],
-        })
-    }
-    fn refusal(value: &Value) -> String {
-        verify_contract(value).unwrap_err().value()["error"]["message"]
-            .as_str()
-            .unwrap()
-            .into()
-    }
-
-    #[test]
-    fn every_contract_since_4_is_accepted() {
-        for contract in ["4.0.0", "4.1.0", "4.12.3", "5.0.0", "5.5.0", "40.0.0"] {
-            assert!(verify_contract(&served(contract)).is_ok(), "{contract}");
-        }
-    }
-
-    #[test]
-    fn older_and_malformed_contracts_are_refused() {
-        for contract in [
-            "3.0.0",
-            "3.9.9",
-            "5",
-            "4.1",
-            "4.1.0.0",
-            "4..0",
-            "+5.5.0",
-            "4.1.0-rc.1",
-        ] {
-            assert_eq!(
-                refusal(&served(contract)),
-                "Briefcase requires the Silicon Accounts receiver rollout",
-                "{contract}"
-            );
-        }
-        let mut numeric = served("4.1.0");
-        numeric["contract_version"] = json!(4.1);
-        assert!(verify_contract(&numeric).is_err());
-        let mut other = served("4.1.0");
-        other["selected_api_version"] = json!("v2");
-        assert!(verify_contract(&other).is_err());
-        other = served("4.1.0");
-        other["service"] = json!("silicon-drive");
-        assert!(verify_contract(&other).is_err());
-    }
-
-    #[test]
-    fn a_later_release_must_keep_every_publication_operation() {
-        let mut changed = served("5.5.0");
-        changed["operations"][1]["version"] = json!("3.1.0");
-        assert_eq!(
-            refusal(&changed),
-            "Briefcase has not activated delegated publication operations"
-        );
-        let mut missing = served("4.1.0");
-        missing["operations"].as_array_mut().unwrap().remove(7);
-        assert!(verify_contract(&missing).is_err());
-        let mut omitted = served("4.1.0");
-        omitted.as_object_mut().unwrap().remove("operations");
-        assert_eq!(
-            refusal(&omitted),
-            "Briefcase omitted its operation contract"
-        );
-    }
-}
-
-#[cfg(test)]
 mod namespace_tests {
     use super::*;
 
@@ -864,7 +721,7 @@ mod publication_tests {
         Json, Router,
         body::Bytes,
         extract::{Path, State},
-        routing::{get, post, put},
+        routing::{post, put},
     };
     use std::{
         collections::HashMap,
@@ -892,20 +749,7 @@ mod publication_tests {
     }
     async fn start() -> (Fake, String) {
         let fake = Fake::default();
-        let operations: Vec<_> = [
-            ("POST", "/obo/folders/create", "3.0.0"),
-            ("POST", "/obo/uploads/reserve", "3.0.0"),
-            ("POST", "/obo/uploads/status", "3.0.0"),
-            ("POST", "/obo/uploads/commit", "3.0.0"),
-            ("POST", "/obo/link-access", "3.0.0"),
-            ("PUT", "/obo/uploads/{upload_id}/content", "2.1.0"),
-        ]
-        .iter()
-        .map(|(method, path, version)| json!({"method":method,"path":path,"version":version}))
-        .collect();
-        let contract = json!({"service":"silicon-briefcase","selected_api_version":"v1","contract_version":"4.1.0","operations":operations});
         let app = Router::new()
-            .route("/api/version", get(move || async move { Json(contract) }))
             .route(
                 "/v1/proofs/user-verification",
                 post(|Json(body): Json<Value>| async move {

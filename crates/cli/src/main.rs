@@ -173,12 +173,6 @@ enum Command {
         #[arg(long, hide = true)]
         background: bool,
     },
-    Webhook {
-        url: String,
-        #[arg(long)]
-        secret: Option<String>,
-    },
-    Unhook,
     List,
 }
 #[derive(Subcommand)]
@@ -229,8 +223,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             | Command::Revert { .. }
             | Command::Report { .. }
             | Command::Daemon { .. }
-            | Command::Webhook { .. }
-            | Command::Unhook
             | Command::Context {
                 command: ContextCommand::Show
             }
@@ -431,8 +423,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Report { body, pr } => report(&body, pr.as_deref())?,
         Command::Daemon { once, background } => daemon(&api, once, background).await?,
-        Command::Webhook { url, secret } => webhook(&url, secret.as_deref())?,
-        Command::Unhook => unhook()?,
         Command::List => request(&api, "/api/v1/starters", Method::GET, None).await?,
     }
     Ok(())
@@ -1052,30 +1042,19 @@ fn merge_transaction(
 }
 
 fn resolve_with_omni(stage: &Path, merge_error: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let sibling = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            p.parent()?
-                .parent()?
-                .parent()?
-                .parent()
-                .map(Path::to_path_buf)
-        })
-        .map(|p| p.join("silicon-omni/target/release/silicon-omni"));
     let binary = [
         std::env::var_os("SILICON_OMNI").map(PathBuf::from),
         Some(PathBuf::from("silicon-omni")),
         Some(PathBuf::from("so")),
-        sibling,
-        Some(PathBuf::from("../silicon-omni/target/release/silicon-omni")),
-        Some(PathBuf::from("../silicon-omni/target/debug/silicon-omni")),
     ]
     .into_iter()
     .flatten()
     .find(|candidate| {
         candidate.components().count() > 1 || Process::new(candidate).arg("--help").output().is_ok()
     })
-    .ok_or("merge conflict needs silicon-omni, but no silicon-omni executable was found")?;
+    .ok_or_else(|| {
+        format!("the update conflicts with your changes, and there is no silicon-omni to solve it. Git reported: {merge_error}")
+    })?;
     let binary = if binary.components().count() > 1 {
         binary
             .canonicalize()
@@ -1249,37 +1228,6 @@ fn report(body: &str, pr: Option<&str>) -> Result<(), Box<dyn std::error::Error>
     }
     print!("{}", String::from_utf8_lossy(&out.stdout));
     Ok(())
-}
-fn webhook(url: &str, secret: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
-    if !(url.starts_with("https://") || url.starts_with("http://127.0.0.1")) {
-        return Err("webhook URL must use https (or localhost for development)".into());
-    }
-    let path = webhook_path();
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(
-        path,
-        serde_json::to_vec(&json!({"url":url,"secret":secret}))?,
-    )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(webhook_path(), fs::Permissions::from_mode(0o600))?;
-    }
-    println!("webhook configured for the daemon");
-    Ok(())
-}
-fn unhook() -> Result<(), Box<dyn std::error::Error>> {
-    let path = webhook_path();
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
-    }
-    println!("webhook removed");
-    Ok(())
-}
-fn webhook_path() -> PathBuf {
-    local::data_dir().join("webhook.json")
 }
 async fn authed_request_value(
     api: &str,

@@ -24,7 +24,6 @@ aws-config = { version = "1", default-features = false, features = ["default-htt
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "http-1x", "rt-tokio"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
 url = "2"
 
 [profile.release]

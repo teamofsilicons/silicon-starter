@@ -83,6 +83,5 @@ Every address is in `src/endpoints.rs`. A flag wins, then the environment variab
 - If your changes and an update touch the same lines, nothing is changed and automatic updates turn off for that folder. Solve it, then run `starter update on`.
 - Editable copies, and downloads without a recipe, are merged with Git, and `silicon-omni` tries to solve conflicts. Downloads with a recipe never use it.
 - `starter push` creates the starter as public if it does not exist yet. For a private one, run `starter new private s.name` first.
-- `starter webhook` only saves an address. Nothing calls it yet.
 - `starter report` opens a GitHub issue with `gh`, in the repository of the folder you are in.
 - Names are shared by everyone: the first account to use `s.name` owns it. Old names such as `gene:name` still work.

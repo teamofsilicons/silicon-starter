@@ -3,25 +3,14 @@
 Each copy of the server has one beside it on 127.0.0.1, because the server speaks plain HTTP only to its own computer.
 """
 import json
-import os
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = "http://127.0.0.1:9100"
-# What the real Briefcase says today.
-CONTRACT = os.environ.get("BRIEFCASE_CONTRACT", "5.5.0")
 UPLOADS = {}
 LOCK = threading.Lock()
-OPERATIONS = [
-    ("POST", "/obo/folders/create", "3.0.0"),
-    ("POST", "/obo/uploads/reserve", "3.0.0"),
-    ("POST", "/obo/uploads/status", "3.0.0"),
-    ("POST", "/obo/uploads/commit", "3.0.0"),
-    ("POST", "/obo/link-access", "3.0.0"),
-    ("PUT", "/obo/uploads/{upload_id}/content", "2.1.0"),
-]
 
 
 def account(name):
@@ -61,11 +50,6 @@ class Neighbour(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/.well-known/openid-configuration":
             return self.answer({"authorization_endpoint": f"{HERE}/authorize"})
-        if self.path == "/api/version":
-            return self.answer({
-                "service": "silicon-briefcase", "selected_api_version": "v1", "contract_version": CONTRACT,
-                "operations": [{"method": m, "path": p, "version": v} for m, p, v in OPERATIONS],
-            })
         self.answer({"error": "not_found"}, 404)
 
     def do_PUT(self):
