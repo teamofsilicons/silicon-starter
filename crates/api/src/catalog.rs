@@ -570,6 +570,16 @@ pub(crate) async fn remember_event(db: &mut PgConnection, event_id: &str) -> Res
     .await?;
     Ok(true)
 }
+/// Every account whose public id is shown somewhere.
+pub(crate) async fn owners(db: &PgPool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT owner_uuid FROM starters WHERE owner_uuid <> ''
+         UNION SELECT owner_uuid FROM blocks WHERE owner_uuid <> ''
+         UNION SELECT author_uuid FROM discussions WHERE author_uuid <> ''",
+    )
+    .fetch_all(db)
+    .await?)
+}
 /// Shows the account's new public id on all it owns, unless a newer change was already applied.
 pub(crate) async fn rename_account(
     db: &mut PgConnection,

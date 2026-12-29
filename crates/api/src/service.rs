@@ -1,5 +1,7 @@
 //! How one copy of the server starts, tells how it is, and stops without losing a request.
-use crate::{AppState, app_id, auth, db, endpoints, objects::Objects, router, seal::Sealer};
+use crate::{
+    AppState, app_id, auth, db, endpoints, events, objects::Objects, router, seal::Sealer,
+};
 use axum::{
     Json,
     extract::{MatchedPath, Request, State},
@@ -50,6 +52,7 @@ pub async fn run(bind: &str) -> Result<(), String> {
     let state = AppState::new(db, objects, sealer);
     state.auth.load().await?;
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "started");
+    tokio::spawn(events::receive(state.clone()));
     serve(listener, state, stop_signal()?, NOTICE, LAST_MOMENT).await
 }
 /// Checks the tables, which only `migrate` makes.

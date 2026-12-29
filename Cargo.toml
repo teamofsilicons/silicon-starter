@@ -25,6 +25,7 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["default-htt
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "env-filter"] }
 url = "2"
+silicon-accounts-client = "0.11"
 
 [profile.release]
 lto = "thin"

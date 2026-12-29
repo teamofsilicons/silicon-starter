@@ -1,6 +1,7 @@
 //! Silicon Accounts' documented OAuth and User verification endpoints.
 use reqwest::Client;
 use serde_json::{Value, json};
+use silicon_accounts_client::{AccountsClient, AppClient, TokenChecker};
 use std::time::Duration;
 
 #[derive(Clone)]
@@ -10,6 +11,9 @@ pub struct Accounts {
     /// Names the Accounts that issued a sign-in; its tokens go to no other.
     pub base_url: String,
     secret: String,
+    /// The same Accounts through its own library, for what listens to it.
+    pub client: AccountsClient,
+    checker: TokenChecker,
 }
 #[derive(Debug)]
 pub struct Error {
@@ -36,13 +40,26 @@ impl Accounts {
         if secret.is_empty() {
             return Err("STARTER_ACCOUNTS_APP_SECRET is empty".into());
         }
+        Self::new(base_url, app_id, secret)
+    }
+    fn new(base_url: String, app_id: String, secret: String) -> Result<Self, String> {
+        let agent = concat!("silicon-starter/", env!("CARGO_PKG_VERSION"));
+        let client = AccountsClient::builder()
+            .base_url(&base_url)
+            .user_agent(agent)
+            .timeout(Duration::from_secs(10))
+            .max_retries(1)
+            .build()
+            .map_err(|error| error.message())?;
         Ok(Self {
             http: Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(35))
-                .user_agent(concat!("silicon-starter/", env!("CARGO_PKG_VERSION")))
+                .user_agent(agent)
                 .build()
                 .map_err(|_| "Cannot initialize Silicon Accounts")?,
+            checker: TokenChecker::new(client.clone(), &app_id, &secret),
+            client,
             app_id,
             base_url,
             secret,
@@ -50,12 +67,13 @@ impl Accounts {
     }
     #[cfg(test)]
     pub fn for_test(base_url: &str) -> Self {
-        Self {
-            http: Client::new(),
-            app_id: "starter".into(),
-            base_url: base_url.into(),
-            secret: "test".into(),
-        }
+        Self::new(base_url.into(), "starter".into(), "test".into()).unwrap()
+    }
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+    pub fn app(&self) -> AppClient<'_> {
+        self.client.as_app(&self.app_id, &self.secret)
     }
     /// The page where people sign in. Accounts names it, so whoever runs their own
     /// Accounts only sets its backend address.
@@ -156,9 +174,25 @@ impl Accounts {
         )
         .await
     }
-    pub async fn introspect(&self, token: &str) -> Result<Value, Error> {
-        self.post("/v1/oauth/introspect", &json!({"token":token}), None)
-            .await
+    /// Whether an access token still counts. The answer is remembered until Accounts says that the
+    /// sign-in ended; `live` asks in any case. An error never means that the token is bad.
+    pub async fn look(&self, token: &str, live: bool) -> Result<Value, Error> {
+        let mut seen = if live {
+            self.checker.check_live(token).await
+        } else {
+            self.checker.check(token).await
+        };
+        // "No" ends a saved sign-in for good. The checker also says it when it only cannot verify the
+        // token here, for example with a wrong clock, so Accounts has the last word.
+        if seen.as_ref().is_ok_and(|seen| !seen.active) {
+            seen = self.app().introspect(token).await;
+        }
+        let unavailable = |message| Error {
+            code: "accounts_unavailable".into(),
+            message,
+        };
+        let seen = seen.map_err(|error| unavailable(error.message()))?;
+        serde_json::to_value(seen).map_err(|error| unavailable(error.to_string()))
     }
     pub async fn revoke(&self, token: &str) -> Result<(), Error> {
         self.post("/v1/oauth/revoke", &json!({"token":token}), None)

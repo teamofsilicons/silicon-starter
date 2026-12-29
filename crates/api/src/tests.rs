@@ -458,32 +458,35 @@ async fn a_message_from_accounts_counts_once_and_an_older_one_never_wins() {
     let newest = "2026-12-26T01:02:03.000000009Z";
     // Both copies get the same message at the same time.
     let event = renamed("1", "c:alice-new", newest);
-    let (one, two) = tokio::join!(account_event(&here, &event), account_event(&there, &event));
+    let (one, two) = tokio::join!(
+        events::handle(&here, &event),
+        events::handle(&there, &event)
+    );
     assert_eq!((one, two), (done, done));
     assert_eq!(names().await, ["c:alice-new"; 3]);
     // The same id again changes nothing, whatever it says.
     let repeat = renamed("1", "c:somebody", "2027-01-01T00:00:00Z");
-    assert_eq!(account_event(&there, &repeat).await, done);
+    assert_eq!(events::handle(&there, &repeat).await, done);
     // An older change arrives late, then one a billionth of a second newer.
     let late = renamed("2", "c:alice-old", "2026-12-26T01:02:03.000000008Z");
-    assert_eq!(account_event(&there, &late).await, done);
+    assert_eq!(events::handle(&there, &late).await, done);
     assert_eq!(names().await, ["c:alice-new"; 3]);
     let next = renamed("3", "c:alice-next", "2026-12-26T01:02:03.000000010Z");
-    assert_eq!(account_event(&here, &next).await, done);
+    assert_eq!(events::handle(&here, &next).await, done);
     assert_eq!(names().await, ["c:alice-next"; 3]);
     // A message that cannot be read is not remembered, so a corrected one still counts.
     let mut broken = renamed("4", "c:alice-last", "yesterday");
     assert_eq!(
-        account_event(&here, &broken).await,
+        events::handle(&here, &broken).await,
         Err(StatusCode::BAD_REQUEST)
     );
     broken["occurred_at"] = json!("2026-12-27T00:00:00Z");
-    assert_eq!(account_event(&here, &broken).await, done);
+    assert_eq!(events::handle(&here, &broken).await, done);
     assert_eq!(names().await, ["c:alice-last"; 3]);
     let mut foreign = renamed("5", "c:alice-foreign", "2026-12-28T00:00:00Z");
     foreign["app_id"] = json!("another");
     assert_eq!(
-        account_event(&here, &foreign).await,
+        events::handle(&here, &foreign).await,
         Err(StatusCode::FORBIDDEN)
     );
 }
@@ -492,7 +495,7 @@ async fn a_message_from_accounts_counts_once_and_an_older_one_never_wins() {
 async fn old_message_ids_are_forgotten_only_after_their_time() {
     let s = state().await;
     sql(&s, "INSERT INTO account_events VALUES ('old', now() - interval '91 days'), ('young', now() - interval '89 days')").await;
-    account_event(&s, &renamed("new", "c:alice", "2026-12-26T00:00:00Z"))
+    events::handle(&s, &renamed("new", "c:alice", "2026-12-26T00:00:00Z"))
         .await
         .unwrap();
     let left: Vec<String> =

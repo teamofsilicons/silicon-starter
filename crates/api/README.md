@@ -10,13 +10,15 @@ The backend of Silicon Starter: the registry of starters, genes, ISIs and functi
 
 1. `src/main.rs` has two commands: `serve` runs the server, `migrate` prepares the database.
 2. `context_guard` in `src/auth_routes.rs` sees every request first. Except for the sign-in itself it checks the sign-in, checks that the request names the same account in `x-starter-context`, and refuses changes from any other website.
-3. `src/auth.rs` finds the sign-in, renews it when needed, and asks Accounts whether it is still valid (`src/accounts.rs`). Requests without a sign-in can read public entries.
+3. `src/auth.rs` finds the sign-in and renews it when needed. `src/accounts.rs` asks Accounts about an access token once and remembers the answer until Accounts says that the sign-in ended. Before every change it asks again. Requests without a sign-in can read public entries.
 4. The handler reads and writes the shared records: starters in `src/lib.rs`, the other three kinds ("blocks") in `src/blocks.rs`.
 5. Records are in PostgreSQL (`src/db.rs`, tables in `migrations/`), files in an S3 bucket (`src/objects.rs`).
 
 No copy of the server keeps anything for itself, so several can run side by side. [The pod page](../../deploy/pods/README.md) shows how.
 
 Publishing a public starter, or any block, also stores the file in Briefcase (`src/briefcase.rs`). Each step is written down first (`src/durable.rs`), so a retry with the same `Idempotency-Key` continues where it stopped. `src/authority.rs` asks Accounts for a proof for each Briefcase step. Briefcase never gets the user's sign-in.
+
+`src/events.rs` hears from Accounts when a handle changes. It opens the connection itself, and what happened while no copy ran arrives later. This needs a stream subscription for Starter in Accounts. Until there is one, the webhook brings the same messages.
 
 Other files: `src/files.rs` reads a starter's files from its Git bundle without running anything, `src/semantic.rs` ranks search results by meaning, and `src/seal.rs` encrypts saved sign-ins.
 
@@ -80,7 +82,7 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 | `STARTER_FILES_BUCKET` | The S3 bucket for files. Always needed. Access comes from the AWS SDK's normal chain |
 | `STARTER_FILES_PATH_STYLE` | `true` only for a test bucket on your own computer |
 | `STARTER_ACCOUNTS_APP_ID`, `STARTER_ACCOUNTS_APP_SECRET` | Starter's own identity in Accounts |
-| `STARTER_ACCOUNTS_WEBHOOK_SECRET` | Checks that messages really come from Accounts |
+| `STARTER_ACCOUNTS_WEBHOOK_SECRET` | Checks that messages to the webhook really come from Accounts. It goes away with the webhook |
 | `STARTER_AUTH_ENCRYPTION_KEY` | The key (64 hex characters) that encrypts saved sign-ins. Always needed |
 | `GEMINI_API_KEY` | Turns on search by meaning. Without it, search matches words |
 
@@ -93,6 +95,8 @@ All settings are environment variables. Every address is in `src/endpoints.rs`. 
 ## Things that surprise people
 
 - The server never changes tables. Run `migrate` once before an update, or it does not start.
+- A sign-out arrives within a second, or within three minutes when the connection to Accounts is broken. Nothing can be changed after it, not even then.
+- When Accounts does not answer, people who were here a moment ago can go on reading. Everything else says 503, never 401.
 - Keep `STARTER_AUTH_ENCRYPTION_KEY` the same forever. With another key, the server starts, but everybody has to sign in again. The log says so.
 - Owners are matched by their Accounts UUID. Handles such as `c:alice` can change and are only for display.
 - It serves no pages. The page people return to after sign-in is part of the website.

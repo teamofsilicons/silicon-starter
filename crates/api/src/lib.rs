@@ -34,6 +34,7 @@ mod catalog;
 pub mod db;
 mod durable;
 mod endpoints;
+mod events;
 mod feature_routes;
 mod files;
 pub mod objects;
@@ -161,7 +162,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/auth/context", post(auth_context))
         .route("/v1/auth/upload", post(auth_upload))
         .route("/v1/auth/logout", post(auth_logout))
-        .route("/v1/webhooks/accounts", post(accounts_webhook))
+        .route("/v1/webhooks/accounts", post(events::webhook))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth_routes::context_guard,
@@ -240,6 +241,22 @@ async fn session_tokens(s: &AppState, id: &str) -> Result<Option<auth::SessionTo
     }
     s.auth.get(id).await
 }
+async fn live_tokens(s: &AppState, id: &str) -> Result<Option<auth::SessionTokens>, String> {
+    #[cfg(test)]
+    if let Some(tokens) = s.signed_in.get(id) {
+        return Ok(Some(tokens.clone()));
+    }
+    s.auth.get_live(id).await
+}
+/// Whether something private may be seen. When Accounts does not answer, that is said: "not found"
+/// would look as if it were gone.
+async fn may_see(s: &AppState, headers: &HeaderMap, owner_uuid: &str) -> Result<(), StatusCode> {
+    match authenticated_session(s, headers).await {
+        Ok(session) if require_owner(&session, owner_uuid).is_ok() => Ok(()),
+        Err(StatusCode::SERVICE_UNAVAILABLE) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        _ => Err(StatusCode::NOT_FOUND),
+    }
+}
 fn require_owner(session: &auth::SessionTokens, owner_uuid: &str) -> Result<(), StatusCode> {
     if !owner_uuid.is_empty() && session.account_uuid() == owner_uuid {
         Ok(())
@@ -253,7 +270,7 @@ async fn list(
     Query(q): Query<ListQuery>,
 ) -> Result<Json<Vec<Starter>>, StatusCode> {
     let term = q.q.unwrap_or_default().to_lowercase();
-    let account = account_or_none(&s, &headers).await;
+    let account = account_or_none(&s, &headers).await?;
     let mut starters = catalog::starters(&s.db, &account).await?;
     starters.retain(|x| {
         q.owner.as_ref().is_none_or(|o| &x.owner == o)
@@ -268,11 +285,12 @@ async fn list(
     Ok(Json(starters))
 }
 /// Whose private things may be listed; empty for nobody's.
-async fn account_or_none(s: &AppState, headers: &HeaderMap) -> String {
-    authenticated_session(s, headers)
-        .await
-        .map(|session| session.account_uuid().to_owned())
-        .unwrap_or_default()
+async fn account_or_none(s: &AppState, headers: &HeaderMap) -> Result<String, StatusCode> {
+    match authenticated_session(s, headers).await {
+        Ok(session) => Ok(session.account_uuid().to_owned()),
+        Err(StatusCode::SERVICE_UNAVAILABLE) => Err(StatusCode::SERVICE_UNAVAILABLE),
+        Err(_) => Ok(String::new()),
+    }
 }
 async fn search(
     State(s): State<AppState>,
@@ -280,7 +298,7 @@ async fn search(
     Query(q): Query<SearchQuery>,
 ) -> Result<Json<Vec<serde_json::Value>>, StatusCode> {
     // Build the authorized candidate set before ranking; semantic matches need not contain the query.
-    let account = account_or_none(&s, &headers).await;
+    let account = account_or_none(&s, &headers).await?;
     let mut items: Vec<_> = catalog::searched(&s.db, &account)
         .await?
         .into_iter()
@@ -356,12 +374,8 @@ async fn show(
     let x = catalog::starter(&s.db, &id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    if matches!(x.visibility, Visibility::Private)
-        && !authenticated_session(&s, &headers)
-            .await
-            .is_ok_and(|session| require_owner(&session, &x.owner_uuid).is_ok())
-    {
-        return Err(StatusCode::NOT_FOUND);
+    if matches!(x.visibility, Visibility::Private) {
+        may_see(&s, &headers, &x.owner_uuid).await?;
     }
     Ok(Json(x))
 }
@@ -767,96 +781,4 @@ fn secure_cookie() -> &'static str {
     } else {
         ""
     }
-}
-async fn accounts_webhook(
-    headers: HeaderMap,
-    State(s): State<AppState>,
-    body: axum::body::Bytes,
-) -> StatusCode {
-    use hmac::{Hmac, Mac};
-    use sha2::Sha256;
-    let Ok(secret) = std::env::var("STARTER_ACCOUNTS_WEBHOOK_SECRET") else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
-    let header = |name: &str| {
-        let mut values = headers.get_all(name).iter();
-        let value = values.next()?.to_str().ok()?;
-        if values.next().is_some() {
-            None
-        } else {
-            Some(value)
-        }
-    };
-    let (Some(timestamp), Some(signature)) = (
-        header("x-accounts-timestamp"),
-        header("x-accounts-signature"),
-    ) else {
-        return StatusCode::UNAUTHORIZED;
-    };
-    let Ok(ts) = timestamp.parse::<i64>() else {
-        return StatusCode::UNAUTHORIZED;
-    };
-    if Utc::now().timestamp().abs_diff(ts) > 300 {
-        return StatusCode::UNAUTHORIZED;
-    }
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    };
-    mac.update(timestamp.as_bytes());
-    mac.update(b".");
-    mac.update(&body);
-    if !signature
-        .split(',')
-        .filter_map(|part| part.trim().strip_prefix("v1="))
-        .filter_map(|sig| hex::decode(sig).ok())
-        .any(|sig| mac.clone().verify_slice(&sig).is_ok())
-    {
-        return StatusCode::UNAUTHORIZED;
-    }
-    let Ok(event) = serde_json::from_slice::<serde_json::Value>(&body) else {
-        return StatusCode::BAD_REQUEST;
-    };
-    account_event(&s, &event)
-        .await
-        .unwrap_or_else(|status| status)
-}
-/// Everything one message changes is saved together with its id, or nothing is.
-async fn account_event(s: &AppState, event: &serde_json::Value) -> Result<StatusCode, StatusCode> {
-    if event["app_id"].as_str() != Some(app_id().as_str()) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let event_id = event["event_id"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let mut tx = s.db.begin().await.map_err(catalog::Failed::from)?;
-    if !catalog::remember_event(&mut tx, event_id).await? {
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    let data = &event["data"];
-    // Session access is introspected on every request; delayed revocation notices cannot end a newer login.
-    if matches!(
-        event["type"].as_str(),
-        Some("account.id_changed" | "account.updated")
-    ) {
-        let account_uuid = data["uuid"]
-            .as_str()
-            .filter(|id| {
-                Uuid::parse_str(id).is_ok_and(|uuid| !uuid.is_nil() && uuid.to_string() == *id)
-            })
-            .ok_or(StatusCode::BAD_REQUEST)?;
-        let occurred_at = event["occurred_at"]
-            .as_str()
-            .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-            .map(|time| time.with_timezone(&Utc))
-            .ok_or(StatusCode::BAD_REQUEST)?;
-        let public_id = data["new_id"]
-            .as_str()
-            .or_else(|| data["account"]["id"].as_str());
-        if let Some(public_id) = public_id.filter(|id| auth::valid_account_id(id)) {
-            catalog::rename_account(&mut tx, account_uuid, public_id, occurred_at).await?;
-        }
-    }
-    tx.commit().await.map_err(catalog::Failed::from)?;
-    Ok(StatusCode::NO_CONTENT)
 }

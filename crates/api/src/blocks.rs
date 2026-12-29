@@ -23,7 +23,7 @@ async fn visible(
     headers: &HeaderMap,
     with_texts: bool,
 ) -> Result<Vec<Listed>, StatusCode> {
-    let account = account_or_none(s, headers).await;
+    let account = account_or_none(s, headers).await?;
     let mut items = block_records::list(&s.db, &account, with_texts).await?;
     items.sort_by(|a, b| {
         b.block
@@ -86,12 +86,8 @@ async fn readable(s: &AppState, headers: &HeaderMap, id: &str) -> Result<Block, 
     let block = block_records::find(&s.db, &id)
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-    if matches!(block.visibility, Visibility::Private)
-        && !authenticated_session(s, headers)
-            .await
-            .is_ok_and(|session| require_owner(&session, &block.owner_uuid).is_ok())
-    {
-        return Err(StatusCode::NOT_FOUND);
+    if matches!(block.visibility, Visibility::Private) {
+        may_see(s, headers, &block.owner_uuid).await?;
     }
     Ok(block)
 }

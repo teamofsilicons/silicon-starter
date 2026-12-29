@@ -96,7 +96,13 @@ pub(super) async fn context_guard(
         }
         let secret = session_id(headers);
         if let Some(id) = secret {
-            match session_tokens(&s, &id).await {
+            // Asked live before a change. The handler then finds the answer remembered.
+            let seen = if request.method().is_safe() {
+                session_tokens(&s, &id).await
+            } else {
+                live_tokens(&s, &id).await
+            };
+            match seen {
                 Ok(Some(tokens)) if marker == Some(tokens.context_id.as_str()) => {}
                 Ok(Some(_)) => return changed().into_response(),
                 Ok(None) => return (StatusCode::UNAUTHORIZED, Json(json!({"error":{"code":"session_expired","message":"This sign-in has expired or was revoked. Sign in again."}}))).into_response(),

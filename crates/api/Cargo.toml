@@ -26,3 +26,8 @@ aws-sdk-s3.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+silicon-accounts-client.workspace = true
+
+[dev-dependencies]
+ed25519-dalek = "3"
+futures-util = { version = "0.3", default-features = false }
