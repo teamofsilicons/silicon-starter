@@ -321,13 +321,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     blocks::history(&api, &id).await?;
                 } else {
                     let b = local::load_binding(".")?;
-                    request(
-                        &api,
-                        &format!("/api/v1/starters/{}/versions", b.id),
-                        Method::GET,
-                        None,
-                    )
-                    .await?
+                    print_list(&api, &format!("/v1/starters/{}/versions", b.id)).await?
                 }
             } else if selector.as_deref().is_some_and(blocks::is_block) {
                 blocks::publish(
@@ -352,13 +346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "commit" => println!("{}", local::commit_history(local::repo_root()?, 100)?),
             "publish" => {
                 let b = local::load_binding(".")?;
-                request(
-                    &api,
-                    &format!("/api/v1/starters/{}/versions", b.id),
-                    Method::GET,
-                    None,
-                )
-                .await?
+                print_list(&api, &format!("/v1/starters/{}/versions", b.id)).await?
             }
             id if blocks::is_block(id) => blocks::history(&api, id).await?,
             x => {
@@ -368,54 +356,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into());
             }
         },
-        Command::Search { q } => {
-            request(
-                &api,
-                &format!("/api/v1/search?q={}", encode(&q)),
-                Method::GET,
-                None,
-            )
-            .await?
-        }
+        Command::Search { q } => print_list(&api, &format!("/v1/search?q={}", encode(&q))).await?,
         Command::Show { id } => {
             if blocks::is_block(&id) {
                 silicon_starter_core::blocks::parse_id(&id)?;
-                request(&api, &format!("/api/v1/blocks/{id}"), Method::GET, None).await?
+                request(&api, &format!("/v1/blocks/{id}"), Method::GET, None).await?
             } else {
-                request(&api, &format!("/api/v1/starters/{id}"), Method::GET, None).await?
+                request(&api, &format!("/v1/starters/{id}"), Method::GET, None).await?
             }
         }
         Command::Star { id } => {
-            authed_request(
-                &api,
-                &format!("/api/v1/starters/{id}/star"),
-                Method::POST,
-                None,
-            )
-            .await?
+            authed_request(&api, &format!("/v1/starters/{id}/star"), Method::POST, None).await?
         }
         Command::Fork { id } => {
-            authed_request(
-                &api,
-                &format!("/api/v1/starters/{id}/fork"),
-                Method::POST,
-                None,
-            )
-            .await?
+            authed_request(&api, &format!("/v1/starters/{id}/fork"), Method::POST, None).await?
         }
         Command::Discussions { id } => {
-            request(
-                &api,
-                &format!("/api/v1/starters/{id}/discussions"),
-                Method::GET,
-                None,
-            )
-            .await?
+            print_list(&api, &format!("/v1/starters/{id}/discussions")).await?
         }
         Command::Discuss { id, body, parent } => {
             authed_request(
                 &api,
-                &format!("/api/v1/starters/{id}/discussions"),
+                &format!("/v1/starters/{id}/discussions"),
                 Method::POST,
                 Some(json!({"body":body,"parent_id":parent})),
             )
@@ -423,7 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Report { body, pr } => report(&body, pr.as_deref())?,
         Command::Daemon { once, background } => daemon(&api, once, background).await?,
-        Command::List => request(&api, "/api/v1/starters", Method::GET, None).await?,
+        Command::List => print_list(&api, "/v1/starters").await?,
     }
     Ok(())
 }
@@ -499,7 +461,7 @@ async fn new_starter(api: &str, v: &str, id: &str) -> Result<(), Box<dyn std::er
     validate_silicon_yaml(&fs::read_to_string("silicon.yaml")?).map_err(|e| e.to_string())?;
     let value = authed_request_value(
         api,
-        "/api/v1/starters",
+        "/v1/starters",
         Method::POST,
         Some(json!({"id":id,"name":id,"description":"","visibility":v,"yaml":SEED_YAML})),
     )
@@ -554,7 +516,7 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     let body = json!({"commit":commit,"bundle_base64":B64.encode(fs::read(&path)?),"yaml":yaml,"message":"local main"});
     let result = context
         .request(
-            &format!("/api/v1/starters/{}/push", b.id),
+            &format!("/v1/starters/{}/push", b.id),
             Method::POST,
             Some(body.clone()),
             None,
@@ -565,12 +527,12 @@ async fn push(api: &str, id: Option<&str>) -> Result<(), Box<dyn std::error::Err
     match result {
         Ok(v) => println!("{v}"),
         Err(e) if e.to_string().contains("404") => {
-            context.request("/api/v1/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
+            context.request("/v1/starters",Method::POST,Some(json!({"id":b.id,"name":b.id,"description":"","visibility":"public","yaml":yaml})),None,true).await?;
             println!(
                 "{}",
                 context
                     .request(
-                        &format!("/api/v1/starters/{}/push", b.id),
+                        &format!("/v1/starters/{}/push", b.id),
                         Method::POST,
                         Some(body),
                         None,
@@ -662,7 +624,7 @@ async fn pull(
     let known = (existing && download && reference.is_none())
         .then(|| installed_commit(&target))
         .flatten();
-    let path = format!("/api/v1/starters/{id}/archive{query}");
+    let path = format!("/v1/starters/{id}/archive{query}");
     let Some(archive) = context
         .get_newer(&path, !download, known.as_deref())
         .await?
@@ -1267,6 +1229,26 @@ async fn request(
     b: Option<Value>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", request_value(api, p, m, b).await?);
+    Ok(())
+}
+/// Prints a whole list, page by page read, as one array.
+async fn print_list(api: &str, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut items = Vec::new();
+    let mut next = String::new();
+    loop {
+        let sign = if path.contains('?') { '&' } else { '?' };
+        let page = format!("{path}{sign}limit=100{next}");
+        let mut page = request_value(api, &page, Method::GET, None).await?;
+        match page["items"].as_array_mut() {
+            Some(more) => items.append(more),
+            None => return Err("the answer is not a list".into()),
+        }
+        match page["next"].as_str() {
+            Some(cursor) => next = format!("&cursor={}", encode(cursor)),
+            None => break,
+        }
+    }
+    println!("{}", Value::Array(items));
     Ok(())
 }
 fn run_git(a: &[&str]) -> Result<String, Box<dyn std::error::Error>> {

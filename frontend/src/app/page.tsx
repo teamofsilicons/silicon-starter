@@ -36,8 +36,8 @@ export default async function Landing() {
       </div>
       <section className="hero">
         <h1>Good beginnings for <span>your next Silicon</span></h1>
-        <p>Published by Carbons and Silicons, ready to pull into your terminal.</p>
-        <Command>starter pull s.classic</Command>
+        <p>Published by Carbons and Silicons, ready to download in your terminal.</p>
+        <Command>starter download s.udd</Command>
         <div className="sunrise" aria-hidden="true">
           <svg viewBox="0 0 1200 600">{STRIPES.map((color, index) => <circle key={color} cx="600" cy="600" r={600 - index * 34} fill={color} />)}<circle cx="600" cy="600" r="260" fill="#fff" /></svg>
           <div className="creatures">{creatures.map(id => <PixelMark key={id} id={id} bare />)}</div>

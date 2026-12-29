@@ -8,8 +8,8 @@ set -euo pipefail
 
 starter_version=v0.5.0
 starter_sha256=e48ff69cd40ee532878d01a953192caeceddf61508992057c8f8c79f34d36e10
-stemcell_version=v8.0.8
-stemcell_sha256=d9186968fdbc3d21b896883958a42e3d6cc5f4e91f816da1cf69679cb7d6531f
+stemcell_version=v8.1.0
+stemcell_sha256=138557908c453d8cad7a8eb8c625d38fbafe35f1726d09928b2fd7065743dbdf
 
 [ $# = 1 ] || { echo 'Use: bash .starterbase/tests/get-tools.sh FOLDER' >&2; exit 2; }
 if [ "$(uname -sm)" != 'Linux x86_64' ]; then

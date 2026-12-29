@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Silicon Starter",
-    "version": "0.5.1",
+    "version": "0.6.0",
     "description": "A registry of starters, genes, ISIs and functions for Carbons and Silicons.\n\nPublic entries need no sign-in. A signed-in request carries two headers: `X-Starter-Session`, the secret of the sign-in, and `X-Starter-Context`, its `context_id`. If they do not belong together the answer is 409 `context_changed`.\n\nEvery error has the same shape. 401 means that the sign-in ended; it never means that something is gone.\n\nThe addresses from before 0.6 (`/api/v1/...`, `/auth/...` and `/webhooks/accounts`) still work. There a list comes as a whole, without pages."
   },
   "servers": [

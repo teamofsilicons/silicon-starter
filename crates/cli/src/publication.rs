@@ -30,7 +30,14 @@ pub async fn run(selector: &str, version: Option<&str>, notes: Option<&str>) -> 
     let path = root.join(".git/starter-publication.json");
     let existing = session::read_private(&path)?
         .map(|bytes| serde_json::from_slice::<Receipt>(&bytes))
-        .transpose()?;
+        .transpose()?
+        .map(|mut receipt| {
+            // Saved by a version before 0.6. It is the same action, so it goes on with the same key.
+            if let Some(path) = receipt.path.strip_prefix("/api") {
+                receipt.path = path.into();
+            }
+            receipt
+        });
     if selector == "cancel" {
         if let Some(receipt) = existing
             && (receipt.api != selected.selection.api
@@ -49,7 +56,7 @@ pub async fn run(selector: &str, version: Option<&str>, notes: Option<&str>) -> 
     if snapshot.saved.is_none() {
         return Err("publishing requires a saved login; explicitly use starter context bind for this checkout".into());
     }
-    let request_path = format!("/api/v1/starters/{}/publish", binding.id);
+    let request_path = format!("/v1/starters/{}/publish", binding.id);
     let body = if selector == "retry" {
         None
     } else {

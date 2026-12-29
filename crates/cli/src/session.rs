@@ -295,7 +295,18 @@ pub struct HttpError {
 }
 impl std::fmt::Display for HttpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "HTTP {}: {}", self.status, self.value)?;
+        let error = &self.value["error"];
+        match error["message"].as_str() {
+            Some(message) => {
+                write!(f, "{message}")?;
+                if let Some(hint) = error["hint"].as_str() {
+                    write!(f, ". {hint}")?;
+                }
+                let code = error["code"].as_str().unwrap_or("error");
+                write!(f, " ({code}, HTTP {})", self.status)?;
+            }
+            None => write!(f, "HTTP {}: {}", self.status, self.value)?,
+        }
         if self.status == 401 {
             write!(
                 f,
@@ -407,7 +418,7 @@ pub async fn login(token: Option<&str>) -> Result<()> {
     private_write(&path, &receipt)?;
     let response = send(
         &selection.api,
-        "/auth/cli",
+        "/v1/auth/cli",
         Method::POST,
         Some(json!({"slt":receipt.slt})),
         None,
@@ -457,7 +468,7 @@ pub async fn device_login(recover: bool) -> Result<()> {
         }
         let response = send(
             &selection.api,
-            "/auth/cli/start",
+            "/v1/auth/cli/start",
             Method::POST,
             Some(json!({})),
             None,
@@ -509,7 +520,7 @@ pub async fn device_login(recover: bool) -> Result<()> {
         }
         let response = send(
             &selection.api,
-            "/auth/cli/complete",
+            "/v1/auth/cli/complete",
             Method::POST,
             Some(json!({"device_code":receipt.device_code})),
             None,
@@ -575,7 +586,7 @@ pub async fn logout() -> Result<()> {
         snapshot.check_current()?;
         match send(
             &snapshot.selection.api,
-            "/auth/logout",
+            "/v1/auth/logout",
             Method::POST,
             None,
             Some(&saved.session_id),
@@ -610,7 +621,7 @@ pub async fn status(as_json: bool) -> Result<()> {
     let snapshot = current()?;
     let value = if let Some(saved) = &snapshot.saved {
         let value = snapshot
-            .request("/auth/cli/status", Method::GET, None, None, true)
+            .request("/v1/auth/session", Method::GET, None, None, true)
             .await;
         let value = match value {
             Ok(value) => value,
