@@ -60,7 +60,7 @@ def starters(alice, bob):
     commit = (WORK / "garden.commit").read_text().strip()
     push = {"commit": commit, "bundle_base64": bundle, "yaml": YAML, "message": "m"}
     new = {"id": "s.open", "name": "Open", "description": "d", "yaml": YAML, "tags": ["t"]}
-    base = "/api/v1/starters"
+    base = "/v1/starters"
     call(201, "POST", base, new, alice, has="c:alice")
     call(201, "POST", base, {**new, "id": "s.hidden", "visibility": "private"}, alice)
     call(201, "POST", base, {**new, "id": "s.draft"}, alice)
@@ -75,9 +75,9 @@ def starters(alice, bob):
     call(415, "POST", base, b"{}", {**alice, "content-type": "text/plain"})
     call(403, "POST", base, {**new, "id": "s.bad"}, {**alice, "origin": "https://example.com"})
     for who, sees in ((alice, True), (bob, False), ({}, False)):
-        for path in (base, f"{base}?q=open", "/api/v1/search?q=open", "/api/v1/search", f"{base}?owner=c:alice"):
+        for path in (base, f"{base}?q=open", "/v1/search?q=open", "/v1/search", f"{base}?owner=c:alice"):
             call(200, "GET", path, headers=who, has="s.open")
-        for path in (base, "/api/v1/search?q=hidden", f"{base}?visibility=private"):
+        for path in (base, "/v1/search?q=hidden", f"{base}?visibility=private"):
             call(200, "GET", path, headers=who, **({"has": "s.hidden"} if sees else {"hasnt": "s.hidden"}))
     call(400, "GET", f"{base}?visibility=secret")
     call(200, "GET", f"{base}?owner=c:nobody", hasnt="s.open")
@@ -118,15 +118,14 @@ def starters(alice, bob):
     call(200, "POST", f"{base}/s.hidden/publish", {**release, "commit": commit}, alice | key())
     call(409, "POST", f"{base}/s.hidden/publish", {**release, "version": "0.9"}, alice | key())
 
-    for part in ("archive", "download"):
-        call(200, "GET", f"{one}/{part}", has=commit)
-        call(200, "GET", f"{one}/{part}?ref=1.0", has=commit)
-        call(404, "GET", f"{one}/{part}?ref=7.7")
-        call(401, "GET", f"{one}/{part}?mode=pull")
-        call(200, "GET", f"{one}/{part}?mode=pull", headers=bob)
-        call(401, "GET", f"{one}/{part}", headers={"x-starter-mode": "dev"})
-        call(404, "GET", f"{base}/s.hidden/{part}", headers=bob)
-        call(200, "GET", f"{base}/s.hidden/{part}", headers=alice)
+    call(200, "GET", f"{one}/archive", has=commit)
+    call(200, "GET", f"{one}/archive?ref=1.0", has=commit)
+    call(404, "GET", f"{one}/archive?ref=7.7")
+    call(401, "GET", f"{one}/archive?mode=pull")
+    call(200, "GET", f"{one}/archive?mode=pull", headers=bob)
+    call(401, "GET", f"{one}/archive", headers={"x-starter-mode": "dev"})
+    call(404, "GET", f"{base}/s.hidden/archive", headers=bob)
+    call(200, "GET", f"{base}/s.hidden/archive", headers=alice)
     call(404, "GET", f"{base}/s.draft/archive")
     for part in ("", "/versions", "/commits", "/files"):
         call(200, "GET", f"{one}{part}")
@@ -148,6 +147,7 @@ def starters(alice, bob):
 
     call(200, "POST", f"{one}/star", headers=bob, has='"stars":1')
     call(200, "POST", f"{one}/star", headers=alice, has='"stars":2')
+    call(200, "POST", f"{one}/star", headers=alice, has='"stars":2')
     call(401, "POST", f"{one}/star")
     call(404, "POST", f"{base}/s.hidden/star", headers=bob)
     copied, _ = call(201, "POST", f"{one}/fork", headers=bob, has="(fork)")
@@ -160,7 +160,7 @@ def starters(alice, bob):
 
 
 def blocks(alice, bob):
-    base = "/api/v1/blocks"
+    base = "/v1/blocks"
     gene = {"id": "g.open", "description": "d", "text": "# Text ä"}
     part = {"id": "i.part", "archive_base64": packed("isi.yaml", "isi:\n  part:\n    model: fast\n")}
     tool = {"id": "f.tool", "archive_base64": packed("function.yaml", "functions:\n  tool:\n    description: d\n")}
@@ -181,7 +181,7 @@ def blocks(alice, bob):
     call(400, "POST", base, {"id": "i.part", "archive_base64": packed("other.txt", "x")}, alice | key())
     call(413, "POST", base, {"id": "i.part", "archive_base64": "A" * (BLOCK_LIMIT + 10)}, alice | key())
     for who, sees in ((alice, True), (bob, False), ({}, False)):
-        for path in (base, f"{base}?q=SECOND", "/api/v1/search?q=open"):
+        for path in (base, f"{base}?q=SECOND", "/v1/search?q=open"):
             call(200, "GET", path, headers=who, has="g.open")
         call(200, "GET", base, headers=who, **({"has": "g.hidden"} if sees else {"hasnt": "g.hidden"}))
     call(400, "GET", f"{base}?visibility=secret")
@@ -203,97 +203,98 @@ def blocks(alice, bob):
 
 
 def sign_ins(alice):
-    call(200, "GET", "/healthz", has="silicon-starter")
-    if ("GET", "/readyz") in routes:
-        call(200, "GET", "/readyz")
+    call(200, "GET", "/healthz", has="ok")
+    call(200, "GET", "/health", has="ok")
+    call(200, "GET", "/readyz")
+    call(200, "GET", "/v1/openapi.json", has="openapi")
     slt = lambda name="eve": {"slt": f"slt_{name}_{uuid.uuid4().hex}"}
     once = lambda: {"idempotency-key": str(uuid.uuid4())}
-    call(200, "POST", "/auth/cli", slt(), once(), has="session_id")
-    call(400, "POST", "/auth/cli", slt())
-    call(400, "POST", "/auth/cli", {}, once())
-    call(403, "POST", "/auth/cli", slt(), {**once(), "origin": "https://example.com"})
-    call(403, "POST", "/auth/cli", {**slt(), "browser": True}, once())
-    call(503, "POST", "/auth/cli", {"slt": "wrong"}, once())
-    call(503, "POST", "/auth/cli", {"slt": "slt_refused_1"}, once(), has="Not a valid token")
-    answer, cookies = call(200, "POST", "/auth/cli", {**slt("frank"), "browser": True}, {**once(), "origin": WEBSITE})
+    call(200, "POST", "/v1/auth/cli", slt(), once(), has="session_id")
+    call(400, "POST", "/v1/auth/cli", slt())
+    call(400, "POST", "/v1/auth/cli", {}, once())
+    call(403, "POST", "/v1/auth/cli", slt(), {**once(), "origin": "https://example.com"})
+    call(403, "POST", "/v1/auth/cli", {**slt(), "browser": True}, once())
+    call(503, "POST", "/v1/auth/cli", {"slt": "wrong"}, once())
+    call(503, "POST", "/v1/auth/cli", {"slt": "slt_refused_1"}, once(), has="Not a valid token")
+    answer, cookies = call(200, "POST", "/v1/auth/cli", {**slt("frank"), "browser": True}, {**once(), "origin": WEBSITE})
     if "session_id" in answer or not any(c.startswith("starter_session=") for c in cookies):
         wrong.append("a browser must get its session only as a cookie")
 
-    call(200, "POST", "/auth/cli/start", headers={"origin": WEBSITE}, has="user_code")
-    call(403, "POST", "/auth/cli/start", headers={"origin": "https://example.com"})
+    call(200, "POST", "/v1/auth/cli/start", headers={"origin": WEBSITE}, has="user_code")
+    call(403, "POST", "/v1/auth/cli/start", headers={"origin": "https://example.com"})
     device = {"device_code": f"sad_dave_{uuid.uuid4().hex}"}
     same = once()
-    first, _ = call(200, "POST", "/auth/cli/complete", device, same, has="session_id")
-    second, _ = call(200, "POST", "/auth/cli/complete", device, same)
+    first, _ = call(200, "POST", "/v1/auth/cli/complete", device, same, has="session_id")
+    second, _ = call(200, "POST", "/v1/auth/cli/complete", device, same)
     if first.get("session_id") != second.get("session_id"):
         wrong.append("the same device sign-in gave two sessions")
-    call(400, "POST", "/auth/cli/complete", {"device_code": f"sad_dave_{uuid.uuid4().hex}"}, same)
-    call(400, "POST", "/auth/cli/complete", {}, once())
-    call(400, "POST", "/auth/cli/complete", {"device_code": "sad_refused_1"}, once(), has="invalid_grant")
-    call(403, "POST", "/auth/cli/complete", device, {**once(), "origin": "https://example.com"})
+    call(400, "POST", "/v1/auth/cli/complete", {"device_code": f"sad_dave_{uuid.uuid4().hex}"}, same)
+    call(400, "POST", "/v1/auth/cli/complete", {}, once())
+    call(400, "POST", "/v1/auth/cli/complete", {"device_code": "sad_refused_1"}, once(), has="invalid_grant")
+    call(403, "POST", "/v1/auth/cli/complete", device, {**once(), "origin": "https://example.com"})
 
-    call(200, "GET", "/auth/cli/status", headers=alice, has='"authenticated":true')
-    call(200, "GET", "/auth/cli/status", has='"authenticated":false')
-    call(401, "GET", "/api/v1/starters", headers={"x-starter-session": "unknown", "x-starter-context": "unknown"})
-    call(409, "GET", "/api/v1/starters", headers={**alice, "x-starter-context": "other"}, has="context_changed")
-    call(409, "GET", "/api/v1/starters", headers={"x-starter-context": "other"})
+    call(200, "GET", "/v1/auth/session", headers=alice, has='"authenticated":true')
+    call(200, "GET", "/v1/auth/session", has='"authenticated":false')
+    call(401, "GET", "/v1/starters", headers={"x-starter-session": "unknown", "x-starter-context": "unknown"})
+    call(409, "GET", "/v1/starters", headers={**alice, "x-starter-context": "other"}, has="context_changed")
+    call(409, "GET", "/v1/starters", headers={"x-starter-context": "other"})
 
-    call(307, "GET", "/auth/login?identity_kind=carbon&return_to=%2Fexplore")
-    call(400, "GET", "/auth/login?identity_kind=silicon")
-    call(400, "GET", "/auth/login")
-    call(400, "GET", "/auth/login?identity_kind=carbon&return_to=https%3A%2F%2Fexample.com")
+    call(307, "GET", "/v1/auth/login?identity_kind=carbon&return_to=%2Fexplore")
+    call(400, "GET", "/v1/auth/login?identity_kind=silicon")
+    call(400, "GET", "/v1/auth/login")
+    call(400, "GET", "/v1/auth/login?identity_kind=carbon&return_to=https%3A%2F%2Fexample.com")
     site = {"origin": WEBSITE}
-    call(403, "POST", "/auth/attempt", {"identity_kind": "carbon"}, {"origin": "https://example.com"})
-    call(400, "POST", "/auth/attempt", {"identity_kind": "silicon"}, site)
-    call(422, "POST", "/auth/attempt", {}, site)
+    call(403, "POST", "/v1/auth/attempt", {"identity_kind": "carbon"}, {"origin": "https://example.com"})
+    call(400, "POST", "/v1/auth/attempt", {"identity_kind": "silicon"}, site)
+    call(422, "POST", "/v1/auth/attempt", {}, site)
 
     def browser(name, jar=None):
         """Signs one more account in to the same browser and returns its cookies."""
         jar = dict(jar or {})
         cookie = lambda: {**site, "cookie": "; ".join(f"{k}={v}" for k, v in jar.items())}
-        _, cookies = call(200, "POST", "/auth/attempt", {"identity_kind": "carbon"}, cookie(), has="login_url")
+        _, cookies = call(200, "POST", "/v1/auth/attempt", {"identity_kind": "carbon"}, cookie(), has="login_url")
         jar.update(c.split("=", 1) for c in cookies)
         state = jar.get("starter_login_state")
         code = f"sac_{name}_{uuid.uuid4().hex}"
-        call(401, "POST", "/auth/callback", {"state": "0" * 64, "code": code}, cookie())
-        call(401, "POST", "/auth/callback", {"state": state, "code": code}, site)
-        call(401, "POST", "/auth/callback", {"state": state, "error": "access_denied"}, cookie(), has="not completed")
-        call(403, "POST", "/auth/callback", {"state": state, "code": code}, {**cookie(), "origin": "https://example.com"})
-        _, cookies = call(200, "POST", "/auth/callback", {"state": state, "code": code}, cookie(), has='"authenticated":true')
+        call(401, "POST", "/v1/auth/callback", {"state": "0" * 64, "code": code}, cookie())
+        call(401, "POST", "/v1/auth/callback", {"state": state, "code": code}, site)
+        call(401, "POST", "/v1/auth/callback", {"state": state, "error": "access_denied"}, cookie(), has="not completed")
+        call(403, "POST", "/v1/auth/callback", {"state": state, "code": code}, {**cookie(), "origin": "https://example.com"})
+        _, cookies = call(200, "POST", "/v1/auth/callback", {"state": state, "code": code}, cookie(), has='"authenticated":true')
         jar.update(c.split("=", 1) for c in cookies)
         return jar, cookie
 
     jar, _ = browser("gina")
     jar, cookie = browser("hugo", jar)
-    seen, _ = call(200, "GET", "/auth/session", headers=cookie(), has="c:hugo")
+    seen, _ = call(200, "GET", "/v1/auth/session", headers=cookie(), has="c:hugo")
     mine = {**cookie(), "x-starter-context": seen.get("context_id", "")}
-    both, _ = call(200, "GET", "/auth/contexts", headers=mine, has="c:gina")
-    call(409, "GET", "/auth/contexts", headers=cookie())
-    call(200, "GET", "/auth/session", has='"authenticated":false')
+    both, _ = call(200, "GET", "/v1/auth/contexts", headers=mine, has="c:gina")
+    call(409, "GET", "/v1/auth/contexts", headers=cookie())
+    call(200, "GET", "/v1/auth/session", has='"authenticated":false')
     gina = next((c["context_id"] for c in both.get("contexts", []) if not c["selected"]), "")
-    call(400, "POST", "/auth/context", {}, mine)
-    call(503, "POST", "/auth/context", {"context_id": "unknown"}, mine)
-    call(403, "POST", "/auth/context", {"context_id": gina}, {**mine, "origin": "https://example.com"})
-    _, cookies = call(200, "POST", "/auth/context", {"context_id": gina}, mine, has=gina)
+    call(400, "POST", "/v1/auth/context", {}, mine)
+    call(503, "POST", "/v1/auth/context", {"context_id": "unknown"}, mine)
+    call(403, "POST", "/v1/auth/context", {"context_id": gina}, {**mine, "origin": "https://example.com"})
+    _, cookies = call(200, "POST", "/v1/auth/context", {"context_id": gina}, mine, has=gina)
     jar.update(c.split("=", 1) for c in cookies)
     mine = {**cookie(), "x-starter-context": gina}
-    call(200, "GET", "/auth/session", headers=mine, has="c:gina")
+    call(200, "GET", "/v1/auth/session", headers=mine, has="c:gina")
 
-    call(200, "POST", "/auth/upload", headers=mine, has="permission")
-    call(401, "POST", "/auth/upload")
-    call(403, "POST", "/auth/logout", headers={**mine, "origin": "https://example.com"})
-    _, cookies = call(200, "POST", "/auth/logout", headers=mine, has='"authenticated":true')
-    call(401, "GET", "/auth/contexts", headers=mine)
+    call(200, "POST", "/v1/auth/upload", headers=mine, has="permission")
+    call(401, "POST", "/v1/auth/upload")
+    call(403, "POST", "/v1/auth/logout", headers={**mine, "origin": "https://example.com"})
+    _, cookies = call(200, "POST", "/v1/auth/logout", headers=mine, has='"authenticated":true')
+    call(401, "GET", "/v1/auth/contexts", headers=mine)
     jar.update(c.split("=", 1) for c in cookies)
-    call(200, "GET", "/auth/session", headers=cookie(), has="c:hugo")
+    call(200, "GET", "/v1/auth/session", headers=cookie(), has="c:hugo")
     gone = sign_in(COPIES[0], "ivan")
-    call(200, "POST", "/auth/logout", headers=gone, has='"authenticated":false')
-    call(401, "GET", "/api/v1/starters", headers=gone)
-    call(200, "POST", "/auth/logout", has='"authenticated":false')
+    call(200, "POST", "/v1/auth/logout", headers=gone, has='"authenticated":false')
+    call(401, "GET", "/v1/starters", headers=gone)
+    call(200, "POST", "/v1/auth/logout", has='"authenticated":false')
 
 
 def webhook(alice):
-    who, _ = call(200, "GET", "/auth/cli/status", headers=alice)
+    who, _ = call(200, "GET", "/v1/auth/session", headers=alice)
     event = {
         "app_id": "starter", "event_id": "calls-1", "type": "account.updated", "occurred_at": "2026-12-26T01:02:03.123456789Z",
         "data": {"account": {"id": "c:alice-2"}, "uuid": who["actor"]["uuid"]},
@@ -304,15 +305,15 @@ def webhook(alice):
         signature = hmac.new(secret, now.encode() + b"." + body, hashlib.sha256).hexdigest()
         headers = {"x-accounts-timestamp": now, "x-accounts-signature": f"v1=00,v1={signature}"}
         headers.pop(drop, None)
-        call(expected, "POST", "/webhooks/accounts", body, headers)
+        call(expected, "POST", "/v1/webhooks/accounts", body, headers)
 
     send(204, event)
     send(204, event)
-    call(200, "GET", "/api/v1/starters/s.open", has="c:alice-2")
-    call(200, "GET", "/api/v1/blocks/g.open", has="c:alice-2")
+    call(200, "GET", "/v1/starters/s.open", has="c:alice-2")
+    call(200, "GET", "/v1/blocks/g.open", has="c:alice-2")
     older = {**event, "event_id": "calls-2", "occurred_at": "2026-12-26T01:02:03.123456788Z"}
     send(204, {**older, "data": {**event["data"], "account": {"id": "c:older"}}})
-    call(200, "GET", "/api/v1/starters/s.open", has="c:alice-2")
+    call(200, "GET", "/v1/starters/s.open", has="c:alice-2")
     send(204, {**event, "event_id": "calls-3", "type": "something.else"})
     send(401, event, secret=b"wrong")
     send(401, event, age=400)
@@ -324,12 +325,35 @@ def webhook(alice):
     send(400, b"{")
 
 
+def old_addresses(alice):
+    """Programs from before 0.6 and the website use them. They give the same answers, and lists as a whole."""
+    one = "starters/s.open"
+    for old, new in (
+        (f"/api/v1/{one}", f"/v1/{one}"), (f"/api/v1/{one}/files", f"/v1/{one}/files"), ("/auth/cli/status", "/v1/auth/session"),
+        (f"/api/v1/{one}/archive", f"/v1/{one}/archive"), (f"/api/v1/{one}/download", f"/v1/{one}/archive"),
+        ("/api/v1/blocks/g.open/download", "/v1/blocks/g.open/content"),
+    ):
+        first, _ = call(200, "GET", new, headers=alice)
+        second, _ = call(200, "GET", old, headers=alice)
+        for answer in (first, second):
+            answer.pop("downloads", None)
+        if first != second:
+            wrong.append(f"{old} is not the same as {new}")
+    for part in ("starters", "blocks", "search?q=open", f"{one}/versions", f"{one}/discussions"):
+        page, _ = call(200, "GET", f"/v1/{part}", headers=alice)
+        whole, _ = call(200, "GET", f"/api/v1/{part}", headers=alice)
+        if page != {"items": whole, "next": None}:
+            wrong.append(f"/api/v1/{part} is not the whole list")
+    call(400, "GET", "/v1/starters?limit=0", has="invalid_page")
+    call(404, "GET", "/api/v1/nothing", has="no_such_address")
+
+
 def browser_rules():
     """Only the website may call from a browser."""
     for origin, allowed in ((WEBSITE, WEBSITE), ("https://example.com", None)):
         import http.client
-        connection = http.client.HTTPConnection(COPIES[0], 8080, timeout=30)
-        connection.request("OPTIONS", "/api/v1/blocks", headers={
+        connection = http.client.HTTPConnection(COPIES[0], timeout=30)
+        connection.request("OPTIONS", "/v1/blocks", headers={
             "origin": origin, "access-control-request-method": "POST", "access-control-request-headers": "x-starter-upload",
         })
         response = connection.getresponse()
@@ -343,6 +367,7 @@ starters(alice, bob)
 blocks(alice, bob)
 sign_ins(alice)
 webhook(alice)
+old_addresses(alice)
 browser_rules()
 missing = routes - done
 if missing:

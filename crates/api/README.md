@@ -9,7 +9,7 @@ The backend of Silicon Starter: the registry of starters, genes, ISIs and functi
 ## How it works
 
 1. `src/main.rs` has two commands: `serve` runs the server, `migrate` prepares the database.
-2. `context_guard` in `src/auth_routes.rs` sees every request first. For `/api/` it checks the sign-in, checks that the request names the same account in `x-starter-context`, and refuses changes from any other website.
+2. `context_guard` in `src/auth_routes.rs` sees every request first. Except for the sign-in itself it checks the sign-in, checks that the request names the same account in `x-starter-context`, and refuses changes from any other website.
 3. `src/auth.rs` finds the sign-in, renews it when needed, and asks Accounts whether it is still valid (`src/accounts.rs`). Requests without a sign-in can read public entries.
 4. The handler reads and writes the shared records: starters in `src/lib.rs`, the other three kinds ("blocks") in `src/blocks.rs`.
 5. Records are in PostgreSQL (`src/db.rs`, tables in `migrations/`), files in an S3 bucket (`src/objects.rs`).
@@ -22,23 +22,27 @@ Other files: `src/files.rs` reads a starter's files from its Git bundle without 
 
 ## Addresses it answers
 
-There is no OpenAPI file. `{id}` is a name such as `s.classic` or `g.creativity`.
+[`openapi.json`](openapi.json) describes every call, and the server gives it out at `/v1/openapi.json`. A test compares it with the routes. `{id}` is a name such as `s.classic` or `g.creativity`.
 
 | Address | What it does |
 | --- | --- |
-| `GET /healthz` | Says the server is running, and its version |
+| `GET /healthz`, `/health` | Says `ok` when the program runs |
 | `GET /readyz` | Says whether it can work: its database answers and it is not stopping |
-| `GET /api/v1/search?q=` | Searches all four kinds |
-| `GET`, `POST /api/v1/starters` | Lists or creates starters |
-| `GET /api/v1/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
-| `GET /api/v1/starters/{id}/archive` | Downloads it as a Git bundle. `/download` does the same. The answer has an `ETag`, the commit. Sent back as `If-None-Match`, it gives 304 without a body, and no download is counted. `/files` has an `ETag` too |
-| `POST /api/v1/starters/{id}/push`, `/publish` | Uploads new commits, or releases a version. Owner only |
-| `POST /api/v1/starters/{id}/star`, `/fork`, `/discussions` | Stars, copies or comments. Needs a sign-in |
-| `GET`, `POST /api/v1/blocks` | Lists or publishes genes, ISIs and functions |
-| `GET /api/v1/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
-| `/auth/...` | Sign-in for the website and the CLI, switching accounts, and sign-out |
-| `POST /auth/upload` | Gives the browser a permission to publish one block straight to this server. It works once, for two minutes |
-| `POST /webhooks/accounts` | Signed messages from Accounts, for example when a handle changes |
+| `GET /v1/search?q=` | Searches all four kinds |
+| `GET`, `POST /v1/starters` | Lists or creates starters |
+| `GET /v1/starters/{id}` | One starter. Add `/versions`, `/commits`, `/files` or `/discussions` for its parts |
+| `GET /v1/starters/{id}/archive` | Downloads it as a Git bundle |
+| `POST /v1/starters/{id}/push`, `/publish` | Uploads new commits, or releases a version. Owner only |
+| `POST /v1/starters/{id}/star`, `/fork`, `/discussions` | Stars, copies or comments. Needs a sign-in. An account's star counts once |
+| `GET`, `POST /v1/blocks` | Lists or publishes genes, ISIs and functions |
+| `GET /v1/blocks/{id}` | One block. Add `/versions`, `/content` or `/download` |
+| `/v1/auth/...` | Sign-in for the website and the CLI, switching accounts, and sign-out |
+| `POST /v1/auth/upload` | Gives the browser a permission to publish one block straight to this server. It works once, for two minutes |
+| `POST /v1/webhooks/accounts` | Signed messages from Accounts, for example when a handle changes |
+
+- **Lists have pages:** `{"items": [...], "next": "50"}`. Ask again with `cursor=50`, until `next` is `null`. `limit` is 50 without it, and 100 at most.
+- **Every error looks the same:** `{"error": {"code": "...", "message": "...", "hint": "..."}}`. `code` is for programs and stays the same.
+- **The old addresses still work:** `/api/v1/...`, `/auth/...` and `/webhooks/accounts`. Installed programs up to 0.5 and the website use them. There a list comes as a whole. `src/addresses.rs` is the only place that knows them.
 
 ## Run and test
 

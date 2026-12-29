@@ -96,8 +96,10 @@ async fn what_one_copy_saves_the_other_has_at_once() {
     let public = list(on(&here), headers(BOB), query()).await.unwrap();
     assert_eq!(ids(public), ["s.udd"]);
 
-    let Json(starred) = star(on(&there), headers(BOB), id("s.udd")).await.unwrap();
-    assert_eq!(starred.stars, 1);
+    for (s, who, stars) in [(&there, BOB, 1), (&here, BOB, 1), (&here, ALICE, 2)] {
+        let Json(starred) = star(on(s), headers(who), id("s.udd")).await.unwrap();
+        assert_eq!(starred.stars, stars);
+    }
     let refused = push(on(&there), headers(BOB), id("s.udd"), bundle(b"other")).await;
     assert_eq!(refused.unwrap_err().0, StatusCode::FORBIDDEN);
     let _ = push(on(&here), headers(ALICE), id("s.udd"), bundle(b"\0bundle"))
@@ -201,7 +203,8 @@ async fn many_requests_at_once_need_few_connections_and_all_count() {
     let Json(starter) = show(on(&here), HeaderMap::new(), id("s.udd"))
         .await
         .unwrap();
-    assert_eq!((starter.stars, starter.downloads), (60, 60));
+    // Sixty downloads, but one account.
+    assert_eq!((starter.stars, starter.downloads), (1, 60));
     let block = block_records::find(&there.db, "g.docker").await.unwrap();
     assert_eq!(block.unwrap().downloads, 60);
     let versions = block_records::versions(&there.db, "g.docker")
@@ -619,10 +622,10 @@ async fn long_answers_are_compressed_for_those_who_can_read_them() {
             .unwrap()
     };
     for (path, accepts, packed) in [
-        ("/api/v1/starters", "gzip, br", true),
-        ("/api/v1/starters", "identity", false),
-        ("/api/v1/starters/s.udd/archive", "gzip", true),
-        ("/auth/session", "gzip", false),
+        ("/v1/starters", "gzip, br", true),
+        ("/v1/starters", "identity", false),
+        ("/v1/starters/s.udd/archive", "gzip", true),
+        ("/v1/auth/session", "gzip", false),
     ] {
         let answer = get(path, accepts).await;
         assert_eq!(answer.status(), 200, "{path}");

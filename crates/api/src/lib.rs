@@ -1,7 +1,8 @@
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    http::{Extensions, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
+    middleware::{from_fn, map_request},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -17,9 +18,11 @@ use std::{
     collections::HashMap,
     sync::{Arc, atomic::AtomicBool},
 };
+use tower_http::compression::{CompressionLayer, DefaultPredicate, Predicate};
 use uuid::Uuid;
 
 mod accounts;
+mod addresses;
 mod auth;
 mod auth_routes;
 use auth_routes::*;
@@ -108,51 +111,69 @@ struct PublishRequest {
     notes: String,
 }
 
+/// Every address is here once. The old ones are in addresses.rs.
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/healthz", get(health))
-        .route("/readyz", get(service::ready))
-        .route("/api/v1/starters", get(list).post(create))
-        .route("/api/v1/search", get(search))
-        .route("/api/v1/blocks", get(blocks::list).post(blocks::publish))
-        .route("/api/v1/blocks/{id}", get(blocks::show))
-        .route("/api/v1/blocks/{id}/versions", get(blocks::versions))
-        .route("/api/v1/blocks/{id}/content", get(blocks::content))
-        .route("/api/v1/blocks/{id}/download", get(blocks::download))
-        .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
-        .route("/api/v1/starters/{id}", get(show))
-        .route("/api/v1/starters/{id}/versions", get(versions))
-        .route("/api/v1/starters/{id}/star", post(star))
-        .route("/api/v1/starters/{id}/fork", post(fork))
-        .route("/api/v1/starters/{id}/archive", get(archive))
-        .route("/api/v1/starters/{id}/files", get(files))
-        .route("/api/v1/starters/{id}/download", get(archive))
-        .route("/api/v1/starters/{id}/push", post(push))
-        .route("/api/v1/starters/{id}/publish", post(publish))
-        .route("/api/v1/starters/{id}/commits", get(commits))
+    let pages = || from_fn(addresses::pages);
+    let routes = Router::new()
+        .route("/v1/starters", get(list).post(create).layer(pages()))
+        .route("/v1/search", get(search).layer(pages()))
         .route(
-            "/api/v1/starters/{id}/discussions",
-            get(discussions).post(add_discussion),
+            "/v1/blocks",
+            get(blocks::list).post(blocks::publish).layer(pages()),
         )
-        // Only up to here: an answer of a sign-in holds a secret, and its size must not say anything about it.
-        .layer(tower_http::compression::CompressionLayer::new())
-        .route("/auth/login", get(auth_login))
-        .route("/auth/attempt", post(auth_attempt))
-        .route("/auth/callback", post(auth_callback))
-        .route("/auth/cli", post(auth_cli))
-        .route("/auth/cli/start", post(auth_cli_start))
-        .route("/auth/cli/complete", post(auth_cli_complete))
-        .route("/auth/cli/status", get(auth_cli_status))
-        .route("/auth/session", get(auth_session))
-        .route("/auth/contexts", get(auth_contexts))
-        .route("/auth/context", post(auth_context))
-        .route("/auth/upload", post(auth_upload))
-        .route("/auth/logout", post(auth_logout))
-        .route("/webhooks/accounts", post(accounts_webhook))
+        .route("/v1/blocks/{id}", get(blocks::show))
+        .route(
+            "/v1/blocks/{id}/versions",
+            get(blocks::versions).layer(pages()),
+        )
+        .route("/v1/blocks/{id}/content", get(blocks::content))
+        .route("/v1/blocks/{id}/download", get(blocks::download))
+        .layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024))
+        .route("/v1/starters/{id}", get(show))
+        .route("/v1/starters/{id}/versions", get(versions).layer(pages()))
+        .route("/v1/starters/{id}/star", post(star))
+        .route("/v1/starters/{id}/fork", post(fork))
+        .route("/v1/starters/{id}/archive", get(archive))
+        .route("/v1/starters/{id}/files", get(files))
+        .route("/v1/starters/{id}/push", post(push))
+        .route("/v1/starters/{id}/publish", post(publish))
+        .route("/v1/starters/{id}/commits", get(commits).layer(pages()))
+        .route(
+            "/v1/starters/{id}/discussions",
+            get(discussions).post(add_discussion).layer(pages()),
+        )
+        .route("/v1/openapi.json", get(description))
+        // Only up to here: an answer of a sign-in holds a secret, and its size must not say anything
+        // about it. Errors are short, and get their shape further out.
+        .layer(CompressionLayer::new().compress_when(
+            DefaultPredicate::new().and(
+                |status: StatusCode, _: axum::http::Version, _: &HeaderMap, _: &Extensions| status.is_success(),
+            ),
+        ))
+        .route("/v1/auth/login", get(auth_login))
+        .route("/v1/auth/attempt", post(auth_attempt))
+        .route("/v1/auth/callback", post(auth_callback))
+        .route("/v1/auth/cli", post(auth_cli))
+        .route("/v1/auth/cli/start", post(auth_cli_start))
+        .route("/v1/auth/cli/complete", post(auth_cli_complete))
+        .route("/v1/auth/session", get(auth_session))
+        .route("/v1/auth/contexts", get(auth_contexts))
+        .route("/v1/auth/context", post(auth_context))
+        .route("/v1/auth/upload", post(auth_upload))
+        .route("/v1/auth/logout", post(auth_logout))
+        .route("/v1/webhooks/accounts", post(accounts_webhook))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             auth_routes::context_guard,
         ))
+        .route("/health", get(async || "ok"))
+        .route("/healthz", get(async || "ok"))
+        .route("/readyz", get(service::ready))
+        .fallback(async || {
+            let hint = "GET /v1/openapi.json describes every call.";
+            let error = json!({"code":"no_such_address","message":"There is nothing at this address","hint":hint});
+            (StatusCode::NOT_FOUND, Json(json!({"error":error})))
+        })
         .with_state(state)
         .layer(
             tower_http::cors::CorsLayer::new()
@@ -176,17 +197,23 @@ pub fn router(state: AppState) -> Router {
                 // Browsers remember the answer to their permission check for so long.
                 .max_age(std::time::Duration::from_secs(7200)),
         )
-        .layer(axum::middleware::from_fn(service::log_failures))
+        .layer(from_fn(addresses::one_error))
+        .layer(from_fn(service::log_failures));
+    // Before the address is looked up, so around all of the above.
+    Router::new()
+        .fallback_service(routes)
+        .layer(map_request(addresses::current))
+}
+async fn description() -> impl IntoResponse {
+    (
+        [("content-type", "application/json")],
+        include_str!("../openapi.json"),
+    )
 }
 /// The files bucket did not do it; the person can try again.
 fn no_file(error: String) -> StatusCode {
     tracing::error!(error, "the files bucket did not answer a request");
     StatusCode::SERVICE_UNAVAILABLE
-}
-async fn health() -> Json<serde_json::Value> {
-    Json(
-        json!({"status":"ok","service":"silicon-starter","api_version":"v1","version":env!("CARGO_PKG_VERSION"),"accounts_url":endpoints::accounts_backend().ok()}),
-    )
 }
 async fn authenticated_session(
     s: &AppState,
@@ -394,9 +421,9 @@ async fn star(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Starter>, StatusCode> {
-    authenticated_session(&s, &headers).await?;
+    let session = authenticated_session(&s, &headers).await?;
     let Json(starter) = show(State(s.clone()), headers, Path(id)).await?;
-    catalog::star(&s.db, &starter.id)
+    catalog::star(&s.db, &starter.id, session.account_uuid())
         .await?
         .map(Json)
         .ok_or(StatusCode::NOT_FOUND)

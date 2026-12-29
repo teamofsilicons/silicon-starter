@@ -274,11 +274,17 @@ async fn insert(db: &mut PgConnection, starter: &Starter) -> Result<bool> {
 pub(crate) async fn create(db: &PgPool, starter: &Starter) -> Result<bool> {
     insert(&mut *db.acquire().await?, starter).await
 }
-pub(crate) async fn star(db: &PgPool, id: &str) -> Result<Option<Starter>> {
+/// An account counts once, however often it says so.
+pub(crate) async fn star(db: &PgPool, id: &str, account_uuid: &str) -> Result<Option<Starter>> {
     sqlx::query_as::<_, StarterRow>(sqlx::AssertSqlSafe(format!(
-        "UPDATE starters SET stars = stars + 1 WHERE id = $1 RETURNING {STARTER}"
+        "WITH new AS (
+             INSERT INTO starter_stars (starter_id, account_uuid) VALUES ($1,$2)
+             ON CONFLICT DO NOTHING RETURNING 1)
+         UPDATE starters SET stars = stars + (SELECT count(*) FROM new)
+         WHERE id = $1 RETURNING {STARTER}"
     )))
     .bind(id)
+    .bind(account_uuid)
     .fetch_optional(db)
     .await?
     .map(TryInto::try_into)
